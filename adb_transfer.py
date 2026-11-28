@@ -1281,6 +1281,11 @@ class App(tk.Tk):
         global SCALE
         SCALE = max(1.0, self.winfo_fpixels("1i") / 96.0)
         init_fonts(self)
+        if sys.platform == "win32":
+            try:  # own taskbar identity, so the pinned icon is ours and not python's
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("nicolous.ADBFileTransfer")
+            except Exception:  # noqa: BLE001
+                pass
         self.title(APP_TITLE)
         self.configure(bg=BG)
         self._set_icon()

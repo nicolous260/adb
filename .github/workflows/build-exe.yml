@@ -23,12 +23,19 @@ jobs:
         run: python -m pip install --upgrade pyinstaller qrcode windnd
 
       - name: Build exe
-        run: python -m PyInstaller --onefile --noconsole --icon assets/icon-dark.ico --name ADBFileTransfer adb_transfer.py
+        run: python -m PyInstaller --onefile --noconsole --icon assets/icon-dark.ico --version-file installer/version_info.txt --name ADBFileTransfer adb_transfer.py
+
+      - name: Build installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\ADBFileTransfer.iss
 
       - uses: actions/upload-artifact@v4
         with:
           name: ADBFileTransfer
-          path: dist/ADBFileTransfer.exe
+          path: |
+            dist/ADBFileTransfer.exe
+            dist/ADBFileTransfer-Setup.exe
 
       - name: Publish latest release (main)
         if: github.ref == 'refs/heads/main'
@@ -36,12 +43,16 @@ jobs:
         with:
           tag_name: latest
           name: Latest build
-          body: Newest ADBFileTransfer.exe, built from the main branch.
-          files: dist/ADBFileTransfer.exe
+          body: Newest build from main. Get ADBFileTransfer-Setup.exe to install the app, or ADBFileTransfer.exe to run it without installing.
+          files: |
+            dist/ADBFileTransfer-Setup.exe
+            dist/ADBFileTransfer.exe
           make_latest: true
 
       - name: Attach exe to release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/ADBFileTransfer.exe
+          files: |
+            dist/ADBFileTransfer-Setup.exe
+            dist/ADBFileTransfer.exe
