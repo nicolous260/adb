@@ -45,6 +45,9 @@ except Exception:  # pragma: no cover
     windnd = None
 
 APP_TITLE = "ADB File Transfer"
+APP_BUILD = 0  # stamped with the CI run number when the release is built
+UPDATE_API = os.environ.get("ADB_UPDATE_API") or \
+    "https://api.github.com/repos/nicolous260/adb/releases/tags/latest"
 DEFAULT_DEST = "/sdcard/Download/"
 PRESETS = [
     ("Download", "/sdcard/Download/"),
@@ -357,6 +360,13 @@ def managed_dir():
     else:
         base = os.path.join(os.path.expanduser("~"), ".local", "share")
     return os.path.join(base or os.path.expanduser("~"), "ADBFileTransfer")
+
+
+def is_installed():
+    """True when running from a copy that the Setup program installed (it leaves unins000.exe)."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return False
+    return os.path.isfile(os.path.join(os.path.dirname(sys.executable), "unins000.exe"))
 
 
 def adb_exe_name():
@@ -1213,6 +1223,10 @@ class App(tk.Tk):
         self.after(300, self.refresh_devices)
         if not self._adb_ok():
             self.after(500, self.offer_adb_download)
+        if APP_BUILD or os.environ.get("ADB_UPDATE_API"):
+            self._upd = None
+            threading.Thread(target=self._check_update, daemon=True).start()
+            self.after(1500, self._poll_update)
 
     def _set_icon(self):
         try:
@@ -1580,6 +1594,146 @@ class App(tk.Tk):
     def _adb_ok(self):
         path = self.adb_path.get().strip()
         return bool(path) and (os.path.isfile(path) or bool(shutil.which(path)))
+
+    def _check_update(self):
+        """Background: ask GitHub for the newest build; offer it when it is newer than this one."""
+        import urllib.request
+        try:
+            req = urllib.request.Request(UPDATE_API, headers={"User-Agent": "ADBFileTransfer",
+                                                              "Accept": "application/vnd.github+json"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                rel = json.load(r)
+            m = re.search(r"#(\d+)", rel.get("name") or "")
+            build = int(m.group(1)) if m else 0
+            assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+            url = assets.get("ADBFileTransfer-Setup.exe")
+            if build > APP_BUILD and url:
+                self._upd = (build, url, rel.get("html_url", ""))
+        except Exception:  # noqa: BLE001 - offline or rate limited: stay quiet
+            pass
+
+    def _poll_update(self):
+        if self._upd:
+            args, self._upd = self._upd, None
+            self.offer_update(*args)
+        elif threading.active_count() > 1:
+            self.after(500, self._poll_update)
+
+    def offer_update(self, build, url, page):
+        if self.sending:
+            self.after(30000, lambda: self.offer_update(build, url, page))
+            return
+        m = Modal(self, "Update available", 440)
+        head = tk.Frame(m.body, bg=BG)
+        head.pack(fill="x")
+        dot = tk.Canvas(head, width=px(12), height=px(12), bg=BG, highlightthickness=0)
+        dot.create_oval(1, 1, px(11), px(11), fill=ACCENT, outline="")
+        dot.pack(side="left", padx=(0, px(8)))
+        tk.Label(head, text="Update available", font=font(14, "bold"), bg=BG, fg=TEXT).pack(side="left")
+        installed = is_installed()
+        msg = ("A newer version is ready. The app will close, update and open again."
+               if installed else
+               "A newer version is ready. Open the download page to get it.")
+        tk.Label(m.body, text=msg, font=font(10), bg=BG, fg=MUTED, justify="left", anchor="w",
+                 wraplength=px(380)).pack(fill="x", pady=(px(12), px(24)))
+        bar = tk.Frame(m.body, bg=BG)
+        bar.pack(fill="x")
+        if installed:
+            RButton(bar, "Update now", lambda: (m.destroy(), self.install_update(url)), "primary",
+                    height=40, pad=24, weight="bold").pack(side="right")
+        else:
+            RButton(bar, "Open page", lambda: (m.destroy(), __import__("webbrowser").open(page)),
+                    "primary", height=40, pad=24, weight="bold").pack(side="right")
+        RButton(bar, "Later", m.destroy, "ghost", height=40, pad=20).pack(side="right", padx=(0, px(8)))
+        m.present()
+
+    def install_update(self, url):
+        m = Modal(self, "Updating", 440)
+        b = m.body
+        tk.Label(b, text="Updating", font=font(14, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
+        tk.Label(b, text="Downloading the new version", font=font(10), bg=BG, fg=MUTED,
+                 anchor="w").pack(fill="x", pady=(px(4), px(16)))
+        bar = ProgressBar(b, bg=BG)
+        bar.pack(fill="x")
+        status = tk.Label(b, text="Starting…", font=font(9, mono=True), bg=BG, fg=MUTED, anchor="w",
+                          wraplength=px(380), justify="left")
+        status.pack(fill="x", pady=(px(12), px(24)))
+        cancel = threading.Event()
+        qq = queue.Queue()
+
+        def close():
+            cancel.set()
+            try:
+                m.destroy()
+            except tk.TclError:
+                pass
+
+        btn = RButton(b, "Cancel", close, "ghost", height=40, pad=22)
+        btn.pack(anchor="e")
+        m.protocol("WM_DELETE_WINDOW", close)
+
+        def poll():
+            try:
+                if not m.winfo_exists():
+                    return
+                while True:
+                    msg = qq.get_nowait()
+                    if msg[0] == "prog":
+                        _k, got, total = msg
+                        if total:
+                            bar.set(got / total)
+                            status.configure(text=f"{human_size(got)} of {human_size(total)}")
+                    elif msg[0] == "done":
+                        _k, ok, text = msg
+                        if ok:
+                            bar.set(1.0, OK)
+                            status.configure(text="Restarting…", fg=OK)
+                            try:
+                                flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+                                subprocess.Popen([text, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                                                  "/CLOSEAPPLICATIONS"], close_fds=True,
+                                                 creationflags=flags if sys.platform == "win32" else 0)
+                            except Exception as e:  # noqa: BLE001
+                                status.configure(text=f"Could not start the installer: {e}", fg=BAD)
+                                btn.set_text("Close")
+                                return
+                            m.after(600, self.destroy)
+                        else:
+                            status.configure(text=text, fg=BAD)
+                            btn.set_text("Close")
+                        return
+            except queue.Empty:
+                pass
+            except tk.TclError:
+                return
+            m.after(100, poll)
+
+        def work():
+            import urllib.request
+            tmp = os.path.join(tempfile.mkdtemp(prefix="adbupdate_"), "ADBFileTransfer-Setup.exe")
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "ADBFileTransfer"})
+                with urllib.request.urlopen(req, timeout=30) as r, open(tmp, "wb") as f:
+                    total = int(r.headers.get("Content-Length") or 0)
+                    got = 0
+                    while True:
+                        if cancel.is_set():
+                            return
+                        chunk = r.read(64 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        got += len(chunk)
+                        qq.put(("prog", got, total))
+                if sys.platform != "win32":
+                    os.chmod(tmp, 0o755)
+                qq.put(("done", True, tmp))
+            except Exception as e:  # noqa: BLE001
+                qq.put(("done", False, f"Update failed: {e}"))
+
+        m.present()
+        m.after(100, poll)
+        threading.Thread(target=work, daemon=True).start()
 
     def offer_adb_download(self):
         if self._adb_ok() or self.sending:

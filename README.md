@@ -4,6 +4,8 @@
 
 A small Windows app for moving files between your PC and an Android phone over USB or Wi-Fi, using `adb`.
 
+**Updates.** The installed app checks GitHub for a newer build when it starts. If there is one, it offers **Update now**, downloads the new installer, closes, updates and opens again. The portable .exe only offers to open the download page.
+
 ## Download
 
 Get `ADBFileTransfer-Setup.exe` from the [latest release](../../releases/tag/latest) and run it. It installs the app for your user (no admin needed), adds Start menu and optional desktop shortcuts, and appears in Windows Apps and features so you can uninstall it. `ADBFileTransfer.exe` is the same app as a portable file. Both are rebuilt on every push to `main`.

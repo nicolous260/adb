@@ -22,6 +22,10 @@ jobs:
       - name: Install PyInstaller
         run: python -m pip install --upgrade pyinstaller qrcode windnd
 
+      - name: Stamp build number
+        shell: pwsh
+        run: (Get-Content adb_transfer.py) -replace '^APP_BUILD = 0', 'APP_BUILD = ${{ github.run_number }}' | Set-Content adb_transfer.py
+
       - name: Build exe
         run: python -m PyInstaller --onefile --noconsole --icon assets/icon-dark.ico --version-file installer/version_info.txt --name ADBFileTransfer adb_transfer.py
 
@@ -42,7 +46,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Latest build
+          name: Latest build #${{ github.run_number }}
           body: Newest build from main. Get ADBFileTransfer-Setup.exe to install the app, or ADBFileTransfer.exe to run it without installing.
           files: |
             dist/ADBFileTransfer-Setup.exe
