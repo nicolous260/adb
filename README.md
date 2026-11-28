@@ -4,6 +4,8 @@
 
 A small Windows app for moving files between your PC and an Android phone over USB or Wi-Fi, using `adb`.
 
+**Tools.** The Tools button at the bottom opens three helpers: share a PC folder over Wi-Fi with a built-in FTP server (the phone connects with the address, user and password shown), take a phone screenshot saved to Pictures\ADB Screenshots, and show phone info (model, Android version, battery, storage). Windows may ask to allow the FTP server through the firewall the first time.
+
 **Updates.** The installed app checks GitHub for a newer build when it starts. If there is one, it offers **Update now**, downloads the new installer, closes, updates and opens again. The portable .exe only offers to open the download page.
 
 ## Download

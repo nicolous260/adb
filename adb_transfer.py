@@ -39,6 +39,13 @@ try:  # optional: only needed for the QR pairing window
 except ImportError:  # pragma: no cover
     qrcode = None
 
+try:  # optional: the Wi-Fi (FTP) share in Tools
+    from pyftpdlib.authorizers import DummyAuthorizer
+    from pyftpdlib.handlers import FTPHandler
+    from pyftpdlib.servers import ThreadedFTPServer
+except Exception:  # pragma: no cover
+    DummyAuthorizer = FTPHandler = ThreadedFTPServer = None
+
 try:  # optional: drag and drop from Explorer (Windows only)
     import windnd
 except Exception:  # pragma: no cover
@@ -1442,6 +1449,8 @@ class App(tk.Tk):
         self.status_lbl.pack(side="left", fill="x", expand=True)
         self.act_btn = RButton(top, "Activity", self.toggle_log, "quiet", height=26, pad=10, size=9, bg=SURFACE)
         self.act_btn.pack(side="right")
+        self.tools_btn = RButton(top, "Tools", self.open_tools, "quiet", height=26, pad=10, size=9, bg=SURFACE)
+        self.tools_btn.pack(side="right", padx=(0, px(4)))
         self.stats_lbl = tk.Label(top, text="", font=font(9, mono=True), bg=SURFACE, fg=MUTED)
         self.stats_lbl.pack(side="right", padx=(0, px(8)))
         self.progress = ProgressBar(inner, bg=SURFACE)
@@ -1734,6 +1743,244 @@ class App(tk.Tk):
         m.present()
         m.after(100, poll)
         threading.Thread(target=work, daemon=True).start()
+
+    # ---------------------------------------------------------------- tools
+    def _bg(self, work, done):
+        """Run work() off the UI thread, then done(result, error) on it."""
+        box = {}
+
+        def run():
+            try:
+                box["r"] = work()
+            except Exception as e:  # noqa: BLE001
+                box["e"] = e
+
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+
+        def poll():
+            if t.is_alive():
+                self.after(80, poll)
+            else:
+                done(box.get("r"), box.get("e"))
+
+        self.after(80, poll)
+
+    @staticmethod
+    def _lan_ip():
+        import socket
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+                so.connect(("10.255.255.255", 1))  # no packet is sent
+                return so.getsockname()[0]
+        except OSError:
+            try:
+                return socket.gethostbyname(socket.gethostname())
+            except OSError:
+                return "127.0.0.1"
+
+    def open_tools(self):
+        if getattr(self, "_tools_modal", None) is not None:
+            try:
+                if self._tools_modal.winfo_exists():
+                    self._tools_modal.lift()
+                    return
+            except tk.TclError:
+                pass
+        m = self._tools_modal = Modal(self, "Tools", 500)
+        b = m.body
+        tk.Label(b, text="Tools", font=font(14, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
+
+        def section(title, text):
+            tk.Frame(b, bg=LINE, height=1).pack(fill="x", pady=(px(16), px(14)))
+            row = tk.Frame(b, bg=BG)
+            row.pack(fill="x")
+            col = tk.Frame(row, bg=BG)
+            col.pack(side="left", fill="x", expand=True)
+            tk.Label(col, text=title, font=font(11, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
+            tk.Label(col, text=text, font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
+                     wraplength=px(300)).pack(fill="x", pady=(px(2), 0))
+            return row
+
+        # --- Wi-Fi share (FTP)
+        row = section("Share a folder over Wi-Fi",
+                      "Starts an FTP server on this PC. On the phone, open any file manager or FTP app "
+                      "and connect with the details below. Both must be on the same Wi-Fi.")
+        ftp_btn = RButton(row, "Start", None, "primary", height=36, pad=18)
+        ftp_btn.pack(side="right", padx=(px(12), 0))
+        info = tk.Label(b, text="", font=font(9, mono=True), bg=BG, fg=MUTED, anchor="w", justify="left")
+        info.pack(fill="x", pady=(px(8), 0))
+
+        def ftp_sync():
+            running = getattr(self, "_ftp", None) is not None
+            ftp_btn.set_text("Stop" if running else "Start")
+            if not running:
+                info.configure(text="", fg=MUTED)
+
+        def ftp_toggle():
+            if getattr(self, "_ftp", None) is not None:
+                self.stop_ftp()
+                ftp_sync()
+                return
+            if ThreadedFTPServer is None:
+                info.configure(text="FTP needs the pyftpdlib package:  pip install pyftpdlib", fg=BAD)
+                return
+            folder = filedialog.askdirectory(title="Choose the folder to share")
+            if not folder:
+                return
+            try:
+                text = self.start_ftp(os.path.normpath(folder))
+            except OSError as e:
+                info.configure(text=f"Could not start: {e}", fg=BAD)
+                return
+            info.configure(text=text, fg=TEXT)
+            ftp_sync()
+
+        ftp_btn.command = ftp_toggle
+        if getattr(self, "_ftp", None) is not None:
+            info.configure(text=self._ftp_text, fg=TEXT)
+            ftp_btn.set_text("Stop")
+
+        # --- screenshot
+        row = section("Screenshot", "Captures the phone screen and saves it to Pictures\\ADB Screenshots on this PC.")
+        shot_btn = RButton(row, "Capture", None, "quiet", height=36, pad=18)
+        shot_btn.pack(side="right", padx=(px(12), 0))
+        shot_lbl = tk.Label(b, text="", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
+                            wraplength=px(440))
+        shot_lbl.pack(fill="x", pady=(px(8), 0))
+
+        def shot_done(res, err):
+            shot_btn.set_enabled(True)
+            if err or not res:
+                shot_lbl.configure(text=f"Screenshot failed: {err or 'no image'}", fg=BAD)
+                return
+            shot_lbl.configure(text="Saved " + res, fg=OK)
+            self.log_write(f"Screenshot saved to {res}")
+
+        def shot_go():
+            serial = self.selected_serial()
+            if not serial:
+                shot_lbl.configure(text="Connect a phone first.", fg=BAD)
+                return
+            shot_btn.set_enabled(False)
+            shot_lbl.configure(text="Capturing…", fg=MUTED)
+            self._bg(lambda: self.take_screenshot(serial), shot_done)
+
+        shot_btn.command = shot_go
+
+        # --- phone info
+        row = section("Phone info", "Model, Android version, battery and storage.")
+        info_btn = RButton(row, "Show", None, "quiet", height=36, pad=18)
+        info_btn.pack(side="right", padx=(px(12), 0))
+        info_lbl = tk.Label(b, text="", font=font(9, mono=True), bg=BG, fg=TEXT, anchor="w", justify="left")
+        info_lbl.pack(fill="x", pady=(px(8), 0))
+
+        def info_done(res, err):
+            info_btn.set_enabled(True)
+            if err or not res:
+                info_lbl.configure(text=f"Could not read the phone: {err or 'no answer'}", fg=BAD)
+            else:
+                info_lbl.configure(text=res, fg=TEXT)
+
+        def info_go():
+            serial = self.selected_serial()
+            if not serial:
+                info_lbl.configure(text="Connect a phone first.", fg=BAD)
+                return
+            info_btn.set_enabled(False)
+            info_lbl.configure(text="Reading…", fg=MUTED)
+            self._bg(lambda: self.phone_info(serial), info_done)
+
+        info_btn.command = info_go
+
+        bar = tk.Frame(b, bg=BG)
+        bar.pack(fill="x", pady=(px(20), 0))
+        RButton(bar, "Close", m.destroy, "ghost", height=40, pad=22).pack(side="right")
+        m.present()
+
+        def fit():  # grow or shrink to the content as results appear
+            try:
+                if not m.winfo_exists():
+                    return
+                h = m.winfo_reqheight()
+                if h != m.winfo_height():
+                    m.geometry(f"{m.winfo_width()}x{h}")
+                m.after(150, fit)
+            except tk.TclError:
+                pass
+
+        m.after(150, fit)
+
+    def start_ftp(self, folder):
+        user = "phone"
+        pw = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(6))
+        auth = DummyAuthorizer()
+        auth.add_user(user, pw, folder, perm="elradfmw")
+
+        class Handler(FTPHandler):
+            banner = "ADB File Transfer"
+
+        Handler.authorizer = auth
+        Handler.passive_ports = range(52100, 52140)
+        server = ThreadedFTPServer(("0.0.0.0", 2121), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self._ftp = server
+        ip = self._lan_ip()
+        self._ftp_text = (f"Address   ftp://{ip}:2121\nUser      {user}\nPassword  {pw}\n"
+                          f"Folder    {ellipsize(folder, font(9, mono=True), px(330), keep='end')}")
+        self.log_write(f"FTP share started on {ip}:2121")
+        return self._ftp_text
+
+    def stop_ftp(self):
+        srv, self._ftp = getattr(self, "_ftp", None), None
+        if srv is not None:
+            try:
+                srv.close_all()
+            except Exception:  # noqa: BLE001
+                pass
+            self.log_write("FTP share stopped")
+
+    def take_screenshot(self, serial):
+        import datetime
+        r = subprocess.run([self.adb(), "-s", serial, "exec-out", "screencap", "-p"], capture_output=True,
+                           timeout=30, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+        data = r.stdout.replace(b"\r\n", b"\n") if sys.platform == "win32" else r.stdout
+        if r.returncode != 0 or not data.startswith(b"\x89PNG"):
+            raise RuntimeError((r.stderr or b"no image returned").decode("utf-8", "replace").strip()[:200])
+        base = os.path.join(os.path.expanduser("~"), "Pictures", "ADB Screenshots")
+        os.makedirs(base, exist_ok=True)
+        path = os.path.join(base, "screenshot-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + ".png")
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def phone_info(self, serial):
+        def sh(cmd):
+            r = subprocess.run([self.adb(), "-s", serial, "shell", cmd], capture_output=True, text=True,
+                               timeout=20, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+            return r.stdout.strip()
+
+        brand, model = sh("getprop ro.product.brand"), sh("getprop ro.product.model")
+        ver, sdk = sh("getprop ro.build.version.release"), sh("getprop ro.build.version.sdk")
+        batt = ""
+        for line in sh("dumpsys battery").splitlines():
+            line = line.strip()
+            if line.startswith("level:"):
+                batt = line.split(":", 1)[1].strip() + "%"
+        stor = ""
+        df = sh("df /sdcard").splitlines()
+        if len(df) > 1:
+            parts = df[-1].split()
+            try:
+                total, used = int(parts[1]) * 1024, int(parts[2]) * 1024
+                stor = f"{human_size(used)} used of {human_size(total)}"
+            except (IndexError, ValueError):
+                pass
+        if not (model or ver or batt or stor):
+            return ""
+        rows = [("Phone", f"{brand} {model}".strip()), ("Android", f"{ver} (API {sdk})" if ver else ""),
+                ("Battery", batt), ("Storage", stor)]
+        return "\n".join(f"{k:<9} {v}" for k, v in rows if v)
 
     def offer_adb_download(self):
         if self._adb_ok() or self.sending:
@@ -2419,6 +2666,7 @@ class App(tk.Tk):
 
     def _close(self):
         self.cancel_transfer()
+        self.stop_ftp()
         self.destroy()
 
     def _poll_remote(self, adb, serial, remote, is_dir, size, base, stop, q):
