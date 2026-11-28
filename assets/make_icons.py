@@ -1,10 +1,10 @@
-"""Draws the ADB File Transfer icon in a dark and a light version.
+"""Draws the ADB File Transfer icon (dark).
 
 Idea: the app's header in one glyph. A dot (this PC), an amber link flowing
 towards a phone. Small sizes get a bolder, simpler drawing so they stay legible.
 
 Usage: python assets/make_icons.py   (needs Pillow)
-Writes icon-dark/light .ico + .png next to this file.
+Writes icon-dark .ico + .png next to this file.
 """
 import base64
 import os
@@ -15,7 +15,6 @@ M = 1024  # master size
 
 THEMES = {
     "dark": dict(tile="#151619", edge="#2A2C31", phone="#ECEDEF", screen="#1B1C20", link="#E9A23B"),
-    "light": dict(tile="#F4F4F5", edge="#D6D7DB", phone="#17181A", screen="#FFFFFF", link="#D98A1E"),
 }
 
 

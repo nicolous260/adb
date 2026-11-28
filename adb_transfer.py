@@ -64,13 +64,13 @@ ADB_ENV = dict(os.environ, ADB_MDNS_OPENSCREEN="1")
 
 # ---------------------------------------------------------------- design tokens
 # Deep ink-blue surfaces, one periwinkle accent, status colours kept for state.
-BG = "#0F1012"
-SURFACE = "#151619"
-RAISED = "#1B1C20"
-RAISED_HI = "#25272C"
-LINE = "#2A2C31"
-LINE_HI = "#4A4D55"
-HAIR = "#1C1D21"
+BG = "#08090A"
+SURFACE = "#0C0D0F"
+RAISED = "#121316"
+RAISED_HI = "#1A1C20"
+LINE = "#1D1F23"
+LINE_HI = "#363940"
+HAIR = "#131417"
 TEXT = "#ECEDEF"
 MUTED = "#9A9DA5"
 FAINT = "#5F626A"
@@ -78,8 +78,8 @@ ACCENT = "#E9A23B"  # signal amber: live transfer, progress, selection mark
 ACCENT_HI = "#F2B65C"
 ACCENT_PRESS = "#D18F2F"
 ACCENT_INK = "#1A1204"
-ACCENT_WASH = "#25272C"
-LINK_IDLE = "#4A4D55"
+ACCENT_WASH = "#1A1C20"
+LINK_IDLE = "#363940"
 OK = "#6FCF97"
 OK_WASH = "#16261D"
 WARN = "#D9C06A"
@@ -91,9 +91,8 @@ PRIMARY = "#ECEDEF"
 PRIMARY_HI = "#FFFFFF"
 PRIMARY_PRESS = "#C5C7CC"
 PRIMARY_FG = "#111214"
-DISABLED = "#1A1B1F"
+DISABLED = "#0F1012"
 LOGFG = "#B4B7BE"
-THEME = "dark"
 
 SCALE = 1.0
 FAMILY = "Helvetica"
@@ -163,9 +162,8 @@ def style_titlebar(win):
             v = ctypes.c_int(value)
             return dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
 
-        dark = 1 if THEME == "dark" else 0
-        if setattr_(20, dark) != 0:
-            setattr_(19, dark)
+        if setattr_(20, 1) != 0:
+            setattr_(19, 1)
         setattr_(35, _colorref(BG))  # caption colour
         setattr_(36, _colorref(TEXT))  # caption text colour
     except Exception:
@@ -256,50 +254,6 @@ ICON_DARK = (
     "dfbC9e/9QKVU/mhYD/uNiZZaZ+PtQQ0OXOP2t1LqVa39oVg8ePyCVR/8weDgf9Wn6xqdZW9ARsFgK+x37Nih7vnO9kW1sdEV"
     "EJ35qhGg0WgdvL5s2X+8PDj4P5WTWwHfnjdlMup0naa0bwv9rMLzX7EQNd7H8wlsAAAAAElFTkSuQmCC"
 )
-ICON_LIGHT = (
-    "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"
-    "RU5ErkJggg=="
-)
-
-
 # ------------------------------------------------------------------- helpers
 def human_size(n):
     for unit in ("B", "KB", "MB", "GB", "TB"):
@@ -450,33 +404,6 @@ PALETTE_KEYS = (
     "PRIMARY_HI PRIMARY_PRESS PRIMARY_FG DISABLED LOGFG BADGES"
 ).split()
 
-PALETTES = {"dark": {k: globals()[k] for k in PALETTE_KEYS}}
-PALETTES["light"] = dict(
-    BG="#F6F6F7", SURFACE="#FFFFFF", RAISED="#EDEEF0", RAISED_HI="#E2E3E7", LINE="#DCDDE1",
-    LINE_HI="#B9BBC2", HAIR="#E9EAEC", TEXT="#17181A", MUTED="#5F626A", FAINT="#9A9DA5",
-    ACCENT="#D98A1E", ACCENT_HI="#E59A33", ACCENT_PRESS="#C27813", ACCENT_INK="#1A1204",
-    ACCENT_WASH="#E2E3E7", LINK_IDLE="#B9BBC2", OK="#2E8B5B", OK_WASH="#DDF1E6", WARN="#8A6D10",
-    BAD="#C93C4D", BAD_WASH="#FBE4E7", BAD_HI="#F6D3D8", BAD_PRESS="#EFC0C7",
-    PRIMARY="#17181A", PRIMARY_HI="#000000", PRIMARY_PRESS="#3A3B3F", PRIMARY_FG="#FFFFFF",
-    DISABLED="#E9EAEC", LOGFG="#44474E",
-    BADGES={
-        "video": ("#E8E4FB", "#5B47B8"),
-        "image": ("#DDF3EA", "#1F7A56"),
-        "audio": ("#F8EBD4", "#9A6410"),
-        "archive": ("#F9E2E7", "#B23A55"),
-        "doc": ("#DCEEF8", "#1F6A94"),
-        "apk": ("#E3F3DC", "#3E7E2C"),
-        "folder": ("#E9EAEC", "#5F626A"),
-        "other": ("#E9EAEC", "#5F626A"),
-    },
-)
-
-
-def set_palette(name):
-    globals().update(PALETTES[name])
-    globals()["THEME"] = name
-
-
 PREFS_PATH = os.path.join(os.path.expanduser("~"), ".adb_file_transfer.json")
 
 
@@ -494,19 +421,6 @@ def save_prefs(prefs):
             json.dump(prefs, f)
     except Exception:
         pass
-
-
-def system_theme():
-    """Windows app light/dark setting; dark elsewhere."""
-    if sys.platform == "win32":
-        try:
-            import winreg
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
-                return "light" if winreg.QueryValueEx(k, "AppsUseLightTheme")[0] else "dark"
-        except Exception:
-            pass
-    return "dark"
 
 
 def badge_for(path, is_dir):
@@ -1191,54 +1105,6 @@ class CheckRow(tk.Canvas):
                          font=font(9), fill=MUTED)
 
 
-class ThemeButton(tk.Canvas):
-    """Sun or moon: switches to the other theme."""
-
-    def __init__(self, master, command):
-        super().__init__(master, width=px(32), height=px(32), bg=BG, highlightthickness=0, bd=0,
-                         cursor="hand2", takefocus=1)
-        self.command = command
-        self._hover = self._focus = False
-        self.bind("<Enter>", lambda e: self._set(_hover=True))
-        self.bind("<Leave>", lambda e: self._set(_hover=False))
-        self.bind("<ButtonRelease-1>", lambda e: self.command())
-        self.bind("<FocusIn>", lambda e: self._set(_focus=True))
-        self.bind("<FocusOut>", lambda e: self._set(_focus=False))
-        self.bind("<Return>", lambda e: self.command())
-        self.bind("<space>", lambda e: self.command())
-        self.draw()
-
-    def _set(self, **kw):
-        for k, v in kw.items():
-            setattr(self, k, v)
-        self.draw()
-
-    def draw(self):
-        self.delete("all")
-        w = px(32)
-        bgc = RAISED if self._hover else BG
-        if self._hover:
-            rrect(self, 0, 0, w, w, px(10), fill=RAISED, outline="")
-        if self._focus:
-            rrect(self, 1, 1, w - 1, w - 1, px(10), fill="", outline=ACCENT_HI, width=2)
-        c = w / 2
-        col = TEXT if self._hover else MUTED
-        if THEME == "dark":  # offer light: sun
-            r = px(4)
-            self.create_oval(c - r, c - r, c + r, c + r, fill=col, outline="")
-            for i in range(8):
-                a = i * math.pi / 4
-                self.create_line(c + math.cos(a) * px(7), c + math.sin(a) * px(7),
-                                 c + math.cos(a) * px(10), c + math.sin(a) * px(10),
-                                 fill=col, width=2, capstyle="round")
-        else:  # offer dark: crescent moon
-            r = px(8)
-            self.create_oval(c - r, c - r, c + r, c + r, fill=col, outline="")
-            r2 = px(7)
-            self.create_oval(c + px(3) - r2, c - px(3) - r2, c + px(3) + r2, c - px(3) + r2,
-                             fill=bgc, outline="")
-
-
 class Modal(tk.Toplevel):
     def __init__(self, app, title, width=440):
         super().__init__(app)
@@ -1275,7 +1141,6 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self._prefs = load_prefs()
-        set_palette(self._prefs.get("theme") if self._prefs.get("theme") in PALETTES else system_theme())
         self._status = ("Add files to get started", "normal")
         self._log_history = []
         global SCALE
@@ -1350,10 +1215,8 @@ class App(tk.Tk):
             self.after(500, self.offer_adb_download)
 
     def _set_icon(self):
-        """Window and taskbar icon that follows the Windows light or dark app setting."""
-        dark = system_theme() == "dark"
         try:
-            self._icon = tk.PhotoImage(data="".join(ICON_DARK if dark else ICON_LIGHT))
+            self._icon = tk.PhotoImage(data="".join(ICON_DARK))
             self.iconphoto(True, self._icon)
         except tk.TclError:
             pass
@@ -1362,74 +1225,6 @@ class App(tk.Tk):
         self._prefs["install_opts"] = {k: v.get() for k, v in self.opt_vars.items()}
         save_prefs(self._prefs)
 
-    def toggle_theme(self):
-        if self.sending:
-            self.set_status("Wait for the transfer to finish before changing the theme", "dim")
-            return
-        self.apply_theme("light" if THEME == "dark" else "dark")
-
-    def apply_theme(self, name):
-        """Switch palette and rebuild the window, keeping the user's state."""
-        snap = dict(
-            mode=self.mode,
-            rows={p: r.state for p, r in self.filelist.rows.items()},
-            apk_rows={p: (r.state, r.note) for p, r in self.apklist.rows.items()},
-            status=self._status,
-            progress=(self.progress.frac, self.progress.color),
-            stats=self.stats_lbl.cget("text"),
-            route=(self.route.mode, self.route.center, self.route.reverse),
-            log_open=self._log_open,
-            wifi=self.wifi_field.value(),
-            send=self.send_btn.text,
-        )
-        set_palette(name)
-        self._prefs["theme"] = name
-        save_prefs(self._prefs)
-        self.configure(bg=BG)
-        for w in self.winfo_children():
-            w.destroy()
-        self._style()
-        self._build_ui()
-
-        self.device_combo["values"] = list(self.devices)
-        self._sync_chips()
-        self._update_adb_label()
-        if snap["wifi"]:
-            self.wifi_field.set_value(snap["wifi"])
-        for p in self.items:
-            row = self.filelist.add(p)
-            if p in self.sizes:
-                row.size_text = human_size(self.sizes[p])
-            row.state = snap["rows"].get(p, "queued")
-        for p in self.apks:
-            row = self.apklist.add(p)
-            row.size_text = human_size(self.sizes.get(p, 0))
-            row.state, row.note = snap["apk_rows"].get(p, ("queued", ""))
-        self._show_stage()
-        self._show_apk_stage()
-        for text, tag in self._log_history:
-            self._log_insert(text, tag)
-        if snap["log_open"]:
-            self._log_open = True
-            self.log_frame.grid(row=3, column=0, sticky="ew")
-            self.act_btn.set_text("Hide activity")
-        self._apply_device()
-        if snap["mode"] != "push":
-            self.mode = "push"
-            self.set_direction(snap["mode"])
-        self.progress.set(*snap["progress"])
-        self.stats_lbl.configure(text=snap["stats"])
-        self.send_btn.set_text(snap["send"])
-        self.route.mode, self.route.center, self.route.reverse = snap["route"]
-        self.route.draw()
-        self._update_count()
-        if snap["mode"] == "pull":  # the phone list reloads, so the selection starts over
-            self.set_status("Click files or folders on the phone to select them", "dim")
-        else:
-            self.set_status(*snap["status"])
-        style_titlebar(self)
-
-    # -------------------------------------------------------------- styling
     def _style(self):
         s = ttk.Style(self)
         s.theme_use("clam")
@@ -1459,8 +1254,6 @@ class App(tk.Tk):
 
         self.route = Route(self, platform.node())
         self.route.grid(row=0, column=0, sticky="ew")
-        self.theme_btn = ThemeButton(self.route, self.toggle_theme)
-        self.theme_btn.place(relx=1.0, x=-px(12), y=px(8), anchor="ne")
 
         body = tk.Frame(self, bg=BG)
         body.grid(row=1, column=0, sticky="nsew")

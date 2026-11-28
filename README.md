@@ -2,7 +2,7 @@
 
 <img src="assets/icon-dark.png" alt="" width="96">
 
-A small Windows app for moving files between your PC and an Android phone over USB or Wi-Fi, using `adb`. It has a dark and a light theme.
+A small Windows app for moving files between your PC and an Android phone over USB or Wi-Fi, using `adb`.
 
 ## Download
 
@@ -31,8 +31,6 @@ If an install fails, the reason is shown on that app's row, with what to change.
 - **Scan QR**: on the phone open Settings > Developer options > Wireless debugging > *Pair device with QR code* and scan the code. The app pairs and connects. Phone and PC must be on the same Wi-Fi.
 - **Pair with code**: use this if the QR code isn't found. Enter the pairing address and code shown on the phone.
 - **Wi-Fi address**: connect straight to an `ip:port` you've already paired.
-
-**Theme.** The sun and moon button in the top-right corner switches between dark and light. The app starts in your Windows theme and remembers your choice.
 
 ## Set up
 
@@ -63,4 +61,4 @@ The result is `dist/ADBFileTransfer.exe`.
 
 ## Icons
 
-`assets/make_icons.py` draws the dark and light icons (needs Pillow). The window and taskbar icon follow your Windows theme. The .exe file uses the dark icon.
+`assets/make_icons.py` draws the app icon (needs Pillow).
