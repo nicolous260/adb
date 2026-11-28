@@ -36,7 +36,7 @@ If an install fails, the reason is shown on that app's row, with what to change.
 
 ## Set up
 
-1. Install Android platform-tools (`adb`). Put it on PATH, next to `ADBFileTransfer.exe`, in a `platform-tools` folder next to it, or use **Change** in the app to pick `adb.exe`.
+1. `adb` is found automatically (on PATH, next to the exe, or in a `platform-tools` folder next to it). If it is missing, the app offers to download Google's platform-tools for you, or you can use **Locate** to pick your own `adb.exe`.
 2. On the phone, turn on Developer options and USB debugging, then accept the prompt when you plug in.
 
 If the phone isn't found, check the USB cable (it must carry data), set the USB mode to File transfer, and press **Refresh**. If adb behaves oddly, run `adb kill-server` and then `adb start-server`.

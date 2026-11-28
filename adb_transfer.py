@@ -391,11 +391,30 @@ def pc_places():
     return out or [("Home", home)]
 
 
+ADB_URL = os.environ.get("ADB_TOOLS_URL") or (
+    "https://dl.google.com/android/repository/platform-tools-latest-"
+    + {"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux") + ".zip")
+
+
+def managed_dir():
+    """Where the app keeps the platform-tools it downloads itself."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA")
+    else:
+        base = os.path.join(os.path.expanduser("~"), ".local", "share")
+    return os.path.join(base or os.path.expanduser("~"), "ADBFileTransfer")
+
+
+def adb_exe_name():
+    return "adb.exe" if sys.platform == "win32" else "adb"
+
+
 def find_adb():
-    exe = "adb.exe" if sys.platform == "win32" else "adb"
+    exe = adb_exe_name()
     base = os.path.dirname(sys.executable if getattr(sys, "frozen", False)
                            else os.path.abspath(__file__))
-    for cand in (os.path.join(base, exe), os.path.join(base, "platform-tools", exe)):
+    for cand in (os.path.join(base, exe), os.path.join(base, "platform-tools", exe),
+                 os.path.join(managed_dir(), "platform-tools", exe)):
         if os.path.isfile(cand):
             return cand
     return shutil.which("adb") or ""
@@ -1270,7 +1289,8 @@ class App(tk.Tk):
         self.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 3)}")
         self.minsize(min(px(960), w), min(px(640), h))
 
-        self.adb_path = tk.StringVar(value=find_adb())
+        saved_adb = self._prefs.get("adb_path", "")
+        self.adb_path = tk.StringVar(value=saved_adb if saved_adb and os.path.isfile(saved_adb) else find_adb())
         self.device_var = tk.StringVar()
         self.dest_var = tk.StringVar(value=DEFAULT_DEST)
         self.save_var = tk.StringVar(value=pc_places()[0][1])
@@ -1321,6 +1341,8 @@ class App(tk.Tk):
         style_titlebar(self)
         self.after(50, self._drain_queue)
         self.after(300, self.refresh_devices)
+        if not self._adb_ok():
+            self.after(500, self.offer_adb_download)
 
     def _set_icon(self):
         """Window and taskbar icon that follows the Windows light or dark app setting."""
@@ -1590,6 +1612,7 @@ class App(tk.Tk):
         self.adb_lbl.pack(side="left", fill="x", expand=True)
         self.adb_btn = RButton(foot, "Change", self.browse_adb, "quiet", height=28, pad=10, size=9)
         self.adb_btn.pack(side="right")
+        self.adb_get_btn = RButton(foot, "Download", self.download_adb, "quiet", height=28, pad=10, size=9)
         return side
 
     def _build_bar(self):
@@ -1699,8 +1722,8 @@ class App(tk.Tk):
         path = self.adb_path.get().strip()
         if not path or not (os.path.isfile(path) or shutil.which(path)):
             raise FileNotFoundError(
-                "adb not found. Install Android platform-tools and add it to PATH, "
-                "or use Change to pick adb."
+                "adb not found. Use Download at the bottom right to get it, "
+                "or Locate to pick an adb you already have."
             )
         return path
 
@@ -1722,9 +1745,11 @@ class App(tk.Tk):
         if path and (os.path.isfile(path) or shutil.which(path)):
             self.adb_lbl.configure(text=ellipsize("adb: " + path, font(9), px(220), keep="end"), fg=MUTED)
             self.adb_btn.set_text("Change")
+            self.adb_get_btn.pack_forget()
         else:
             self.adb_lbl.configure(text="adb not found", fg=BAD)
             self.adb_btn.set_text("Locate")
+            self.adb_get_btn.pack(side="right", after=self.adb_btn)
 
     def _sync_chips(self):
         cur = self.dest_var.get().strip().rstrip("/")
@@ -1754,12 +1779,153 @@ class App(tk.Tk):
             self.browse(self.remote_path)
 
     # ---------------------------------------------------------- ADB / device
+    def _adb_ok(self):
+        path = self.adb_path.get().strip()
+        return bool(path) and (os.path.isfile(path) or bool(shutil.which(path)))
+
+    def offer_adb_download(self):
+        if self._adb_ok() or self.sending:
+            return
+        m = Modal(self, "adb is missing", 440)
+        head = tk.Frame(m.body, bg=BG)
+        head.pack(fill="x")
+        dot = tk.Canvas(head, width=px(12), height=px(12), bg=BG, highlightthickness=0)
+        dot.create_oval(1, 1, px(11), px(11), fill=WARN, outline="")
+        dot.pack(side="left", padx=(0, px(8)))
+        tk.Label(head, text="adb is missing", font=font(14, "bold"), bg=BG, fg=TEXT).pack(side="left")
+        tk.Label(m.body, text="This app uses Google's platform-tools (adb) to talk to your phone. "
+                              "Download them now? It is about 10 MB from dl.google.com and is kept "
+                              "for this app only.",
+                 font=font(10), bg=BG, fg=MUTED, justify="left", anchor="w",
+                 wraplength=px(380)).pack(fill="x", pady=(px(12), px(24)))
+        bar = tk.Frame(m.body, bg=BG)
+        bar.pack(fill="x")
+        RButton(bar, "Download", lambda: (m.destroy(), self.download_adb()), "primary",
+                height=40, pad=24, weight="bold").pack(side="right")
+        RButton(bar, "Not now", m.destroy, "ghost", height=40, pad=20).pack(side="right", padx=(0, px(8)))
+        RButton(bar, "Locate…", lambda: (m.destroy(), self.browse_adb()), "quiet", height=40, pad=12).pack(side="left")
+        m.present()
+
+    def download_adb(self):
+        m = Modal(self, "Downloading adb", 440)
+        b = m.body
+        tk.Label(b, text="Downloading adb", font=font(14, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
+        tk.Label(b, text="Google's platform-tools for this PC", font=font(10), bg=BG, fg=MUTED,
+                 anchor="w").pack(fill="x", pady=(px(4), px(16)))
+        bar = ProgressBar(b, bg=BG)
+        bar.pack(fill="x")
+        status = tk.Label(b, text="Starting…", font=font(9, mono=True), bg=BG, fg=MUTED, anchor="w",
+                          wraplength=px(380), justify="left")
+        status.pack(fill="x", pady=(px(12), px(24)))
+        cancel = threading.Event()
+        qq = queue.Queue()
+
+        def close():
+            cancel.set()
+            try:
+                m.destroy()
+            except tk.TclError:
+                pass
+
+        btn = RButton(b, "Cancel", close, "ghost", height=40, pad=22)
+        btn.pack(anchor="e")
+        m.protocol("WM_DELETE_WINDOW", close)
+
+        def poll():
+            try:
+                if not m.winfo_exists():
+                    return
+                while True:
+                    msg = qq.get_nowait()
+                    if msg[0] == "prog":
+                        _k, got, total = msg
+                        if total:
+                            bar.set(got / total)
+                            status.configure(text=f"{human_size(got)} of {human_size(total)}")
+                        else:
+                            status.configure(text=human_size(got))
+                    elif msg[0] == "status":
+                        status.configure(text=msg[1])
+                    elif msg[0] == "done":
+                        _k, ok, text = msg
+                        if ok:
+                            bar.set(1.0, OK)
+                            status.configure(text="adb is ready", fg=OK)
+                            self.log_write(f"Downloaded adb to {text}")
+                            self._use_adb(text)
+                            m.after(900, close)
+                        else:
+                            status.configure(
+                                text=text + "\nYou can also download platform-tools yourself and pick "
+                                            "adb.exe with Locate.", fg=BAD)
+                            btn.set_text("Close")
+                        return
+            except queue.Empty:
+                pass
+            except tk.TclError:
+                return
+            m.after(100, poll)
+
+        m.present()
+        m.after(100, poll)
+        threading.Thread(target=self._dl_worker, args=(qq, cancel), daemon=True).start()
+
+    def _dl_worker(self, qq, cancel):
+        import urllib.request
+        tmp = None
+        try:
+            req = urllib.request.Request(ADB_URL, headers={"User-Agent": "ADBFileTransfer"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                total = int(r.headers.get("Content-Length") or 0)
+                f = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
+                tmp = f.name
+                got = 0
+                with f:
+                    while True:
+                        if cancel.is_set():
+                            return
+                        chunk = r.read(64 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        got += len(chunk)
+                        qq.put(("prog", got, total))
+            qq.put(("status", "Unpacking…"))
+            dest = managed_dir()
+            os.makedirs(dest, exist_ok=True)
+            target = os.path.join(dest, "platform-tools")
+            shutil.rmtree(target, ignore_errors=True)
+            with zipfile.ZipFile(tmp) as z:
+                z.extractall(dest)
+            exe = os.path.join(target, adb_exe_name())
+            if not os.path.isfile(exe):
+                raise RuntimeError("adb was not found inside the download")
+            if sys.platform != "win32":
+                for name in os.listdir(target):
+                    p = os.path.join(target, name)
+                    if os.path.isfile(p):
+                        os.chmod(p, 0o755)
+            qq.put(("done", True, exe))
+        except Exception as e:  # noqa: BLE001
+            qq.put(("done", False, f"Download failed: {e}"))
+        finally:
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+
     def browse_adb(self):
         p = filedialog.askopenfilename(title="Select adb executable")
         if p:
-            self.adb_path.set(p)
-            self._update_adb_label()
-            self.refresh_devices()
+            self._use_adb(p)
+
+    def _use_adb(self, path):
+        self.adb_path.set(path)
+        self._prefs["adb_path"] = path
+        save_prefs(self._prefs)
+        self._update_adb_label()
+        self.refresh_devices()
 
     def refresh_devices(self):
         try:
