@@ -29,6 +29,9 @@ jobs:
       - name: Build exe
         run: python -m PyInstaller --onefile --noconsole --icon assets/icon-dark.ico --version-file installer/version_info.txt --name ADBFileTransfer adb_transfer.py
 
+      - name: Build fast-start folder (used by the installer)
+        run: python -m PyInstaller --noconfirm --onedir --noconsole --icon assets/icon-dark.ico --version-file installer/version_info.txt --name ADBFileTransfer adb_transfer.py
+
       - name: Build installer
         run: |
           choco install innosetup -y --no-progress

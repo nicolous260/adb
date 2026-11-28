@@ -8,7 +8,7 @@ A small Windows app for moving files between your PC and an Android phone over U
 
 ## Download
 
-Get `ADBFileTransfer-Setup.exe` from the [latest release](../../releases/tag/latest) and run it. It installs the app for your user (no admin needed), adds Start menu and optional desktop shortcuts, and appears in Windows Apps and features so you can uninstall it. `ADBFileTransfer.exe` is the same app as a portable file. Both are rebuilt on every push to `main`.
+Get `ADBFileTransfer-Setup.exe` from the [latest release](../../releases/tag/latest) and run it. It installs the app for your user (no admin needed), adds Start menu and optional desktop shortcuts, and appears in Windows Apps and features so you can uninstall it. `ADBFileTransfer.exe` is the same app as a single portable file (it opens a little slower, because it unpacks itself on each start). Both are rebuilt on every push to `main`.
 
 You can also open the **Actions** tab, pick the newest "Build Windows exe" run, and download the `ADBFileTransfer` artifact. Pushing a tag like `v1.0.0` publishes the exe to a numbered release.
 
