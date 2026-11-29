@@ -26,6 +26,7 @@ CloseApplications=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
+Name: "sendto"; Description: "Add ""Send to phone"" to the right-click menu"; GroupDescription: "Explorer:"
 
 [Files]
 Source: "..\dist\ADBFileTransfer\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -33,6 +34,15 @@ Source: "..\dist\ADBFileTransfer\*"; DestDir: "{app}"; Flags: ignoreversion recu
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{sendto}\Phone (ADB File Transfer)"; Filename: "{app}\{#AppExe}"; Tasks: sendto
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\*\shell\ADBFileTransfer"; ValueType: string; ValueName: ""; ValueData: "Send to phone"; Flags: uninsdeletekey; Tasks: sendto
+Root: HKCU; Subkey: "Software\Classes\*\shell\ADBFileTransfer"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: sendto
+Root: HKCU; Subkey: "Software\Classes\*\shell\ADBFileTransfer\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: sendto
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\ADBFileTransfer"; ValueType: string; ValueName: ""; ValueData: "Send to phone"; Flags: uninsdeletekey; Tasks: sendto
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\ADBFileTransfer"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: sendto
+Root: HKCU; Subkey: "Software\Classes\Directory\shell\ADBFileTransfer\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: sendto
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Open {#AppName}"; Flags: nowait postinstall skipifsilent

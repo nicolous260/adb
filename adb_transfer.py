@@ -1248,6 +1248,9 @@ class App(tk.Tk):
         style_titlebar(self)
         self.after(50, self._drain_queue)
         self.after(300, self.refresh_devices)
+        self._watching, self._wserials, self._offered, self._last_auto = False, set(), set(), 0.0
+        self.after(3500, self._watch_tick)
+        self._ipc_start()
         if not self._adb_ok():
             self.after(500, self.offer_adb_download)
         if APP_BUILD or os.environ.get("ADB_UPDATE_API"):
@@ -1620,6 +1623,153 @@ class App(tk.Tk):
             self.browse(self.remote_path)
 
     # ---------------------------------------------------------- ADB / device
+    def _ipc_start(self):
+        """Listen on localhost so a second launch (Explorer's Send to) can pass its files to this window."""
+        import socket
+        self._incoming, self._incoming_t = [], 0.0
+        try:
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            if sys.platform != "win32":
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", IPC_PORT))
+            srv.listen(5)
+        except OSError:
+            return
+
+        def serve():
+            while True:
+                try:
+                    conn, _addr = srv.accept()
+                    with conn:
+                        conn.settimeout(2)
+                        data = b""
+                        while not data.endswith(b"\n") and len(data) < 1_000_000:
+                            chunk = conn.recv(65536)
+                            if not chunk:
+                                break
+                            data += chunk
+                        paths = json.loads(data.decode("utf-8") or "{}").get("paths", [])
+                        self._incoming.append([p for p in paths if isinstance(p, str)])
+                        self._incoming_t = time.time()
+                        conn.sendall(b"ok\n")
+                except Exception:  # noqa: BLE001
+                    continue
+
+        threading.Thread(target=serve, daemon=True).start()
+        self.after(300, self._ipc_poll)
+
+    def _ipc_poll(self):
+        try:
+            self.after(300, self._ipc_poll)
+        except tk.TclError:
+            return
+        if self._incoming and time.time() - self._incoming_t > 0.5:
+            batch, self._incoming = self._incoming, []
+            self._open_with([p for group in batch for p in group])
+
+    def _open_with(self, paths):
+        """Bring the window forward and queue files that came from Explorer."""
+        try:
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(300, lambda: self.attributes("-topmost", False))
+            self.focus_force()
+        except tk.TclError:
+            pass
+        paths = [p for p in paths if os.path.exists(p)]
+        if paths and not self.sending:
+            if self.mode != "push":
+                self.set_direction("push")
+            self.after(250, lambda: self._add_paths(paths))
+
+    def _watch_tick(self):
+        """Every few seconds: notice phones coming and going, and reconnect known Wi-Fi phones."""
+        try:
+            self.after(4000, self._watch_tick)
+        except tk.TclError:
+            return
+        if self.sending or self._watching or not self._adb_ok():
+            return
+        adb = self.adb()
+        self._watching = True
+        auto = self._prefs.get("auto_wifi", True) and time.time() - self._last_auto > 20
+
+        def listing():
+            r = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=15, env=ADB_ENV,
+                               creationflags=CREATE_NO_WINDOW)
+            return [ln.split()[0] for ln in r.stdout.splitlines()[1:] if ln.split()[1:2] == ["device"]]
+
+        def work():
+            now = listing()
+            if not now and auto:
+                self._last_auto = time.time()
+                try:
+                    out = subprocess.run([adb, "mdns", "services"], capture_output=True, text=True, timeout=8,
+                                         env=ADB_ENV, creationflags=CREATE_NO_WINDOW).stdout
+                    for host in re.findall(r"_adb-tls-connect\._tcp\.?\s+(\d+\.\d+\.\d+\.\d+:\d+)", out):
+                        subprocess.run([adb, "connect", host], capture_output=True, text=True, timeout=8,
+                                       env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+                    now = listing()
+                except Exception:  # noqa: BLE001
+                    pass
+            return now
+
+        def done(res, err):
+            self._watching = False
+            if err or res is None:
+                return
+            fresh = [s for s in res if s not in self._wserials]
+            changed = set(res) != set(self.devices.values())
+            self._wserials = set(res)
+            if changed and not self.sending:
+                self.refresh_devices()
+            for s in fresh:
+                self.on_new_device(s)
+
+        self._bg(work, done)
+
+    def on_new_device(self, serial):
+        if self._prefs.get("auto_backup") == "never" or serial in self._offered or self.sending:
+            return
+        self._offered.add(serial)
+        self.after(500, lambda: self.offer_backup(serial))
+
+    def offer_backup(self, serial):
+        if self.sending or serial not in self.devices.values():
+            return
+        name = self.models.get(serial, "your phone")
+        base = self._prefs.get("backup_dir") or os.path.join(os.path.expanduser("~"), "Documents", "Phone backup")
+        m = Modal(self, "Back up phone?", 440)
+        self._head(m, f"Back up {name}?", f"New photos, videos and WhatsApp media are copied to "
+                   f"{ellipsize(self.backup_target(serial, base), font(10), px(380), keep='end')}. "
+                   "Files you already saved are skipped.")
+        bar = tk.Frame(m.body, bg=BG)
+        bar.pack(fill="x", pady=(px(8), 0))
+
+        def never():
+            self._prefs["auto_backup"] = "never"
+            save_prefs(self._prefs)
+            m.destroy()
+
+        def go():
+            m.destroy()
+            self.device_var.set(next((k for k, v in self.devices.items() if v == serial), self.device_var.get()))
+            self._apply_device()
+            keys = [k for k, v in (self._prefs.get("backup_sets") or {}).items() if v] or ["cam", "pics", "wa"]
+            chosen = [(k, p, first) for k, _l, p, first in self.BACKUP_SETS if k in keys]
+
+            def found(res, err):
+                if res:
+                    self.begin_backup(res, self.backup_target(serial, base))
+
+            self._bg(lambda: self.find_backup_paths(serial, chosen), found)
+
+        RButton(bar, "Back up now", go, "primary", height=40, pad=24, weight="bold").pack(side="right")
+        RButton(bar, "Not now", m.destroy, "ghost", height=40, pad=20).pack(side="right", padx=(0, px(8)))
+        RButton(bar, "Don't ask again", never, "quiet", height=40, pad=12).pack(side="left")
+        m.present()
+
     def _adb_ok(self):
         path = self.adb_path.get().strip()
         return bool(path) and (os.path.isfile(path) or bool(shutil.which(path)))
@@ -1807,66 +1957,75 @@ class App(tk.Tk):
                     return
             except tk.TclError:
                 pass
-        m = self._tools_modal = Modal(self, "Tools", 540)
+        m = self._tools_modal = Modal(self, "Tools", 600)
         b = m.body
-        tk.Label(b, text="Tools", font=font(14, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
+        tk.Label(b, text="Tools", font=font(14, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x", pady=(0, px(12)))
+        grid = tk.Frame(b, bg=BG)
+        grid.pack(fill="x")
+        grid.columnconfigure(0, weight=1, uniform="t")
+        grid.columnconfigure(1, weight=1, uniform="t")
+        out = tk.Label(b, text="", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left", wraplength=px(540))
 
-        def section(title, text, btn_text, cmd, kind="quiet"):
-            tk.Frame(b, bg=LINE, height=1).pack(fill="x", pady=(px(12), px(12)))
-            row = tk.Frame(b, bg=BG)
-            row.pack(fill="x")
-            col = tk.Frame(row, bg=BG)
-            col.pack(side="left", fill="x", expand=True)
-            tk.Label(col, text=title, font=font(11, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
-            tk.Label(col, text=text, font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
-                     wraplength=px(330)).pack(fill="x", pady=(px(2), 0))
-            btn = RButton(row, btn_text, cmd, kind, height=36, pad=18)
-            btn.pack(side="right", padx=(px(12), 0))
-            out = tk.Label(b, text="", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
-                           wraplength=px(480))
+        def show(text, color=MUTED, mono=False):
+            out.configure(text=text, fg=color, font=font(9, mono=mono))
+            if text:
+                out.pack(fill="x", pady=(px(12), 0), after=grid)
+            else:
+                out.pack_forget()
 
-            def show(text, color=MUTED, mono=False):
-                out.configure(text=text, fg=color, font=font(9, mono=mono))
-                if text:
-                    out.pack(fill="x", pady=(px(8), 0), after=row)
-                else:
-                    out.pack_forget()
-            return btn, show
+        tiles = []
 
-        def need_phone(show):
+        def tile(title, desc, cmd):
+            idx = len(tiles)
+            fr = tk.Frame(grid, bg=RAISED, cursor="hand2", highlightthickness=1, highlightbackground=LINE)
+            fr.grid(row=idx // 2, column=idx % 2, sticky="nsew", padx=(0, px(8)) if idx % 2 == 0 else 0,
+                    pady=(0, px(8)))
+            t = tk.Label(fr, text=title, font=font(10, "bold"), bg=RAISED, fg=TEXT, anchor="w")
+            t.pack(fill="x", padx=px(12), pady=(px(10), 0))
+            d = tk.Label(fr, text=desc, font=font(9), bg=RAISED, fg=MUTED, anchor="w", justify="left",
+                         wraplength=px(240), height=2)
+            d.pack(fill="x", padx=px(12), pady=(px(2), px(10)))
+
+            def paint(col):
+                for w in (fr, t, d):
+                    w.configure(bg=col)
+
+            for w in (fr, t, d):
+                w.bind("<Enter>", lambda e: paint(RAISED_HI))
+                w.bind("<Leave>", lambda e: paint(RAISED))
+                w.bind("<ButtonRelease-1>", lambda e: cmd())
+            tiles.append(t)
+            return t
+
+        def need_phone():
             serial = self.selected_serial()
             if not serial:
                 show("Connect a phone first.", BAD)
             return serial
 
-        # --- back up
-        section("Back up phone", "Copy photos, WhatsApp, downloads and more to this PC in one go.",
-                "Back up…", lambda: (m.destroy(), self.open_backup()))
-        # --- apps
-        section("Apps", "See what is installed. Uninstall apps or save their APK files.",
-                "Manage…", lambda: (m.destroy(), self.open_apps()))
-        # --- mirror
-        mirror_btn, mirror_show = section(
-            "Mirror screen", "Show and control the phone screen on this PC. Uses scrcpy, which is "
-            "downloaded the first time.", "Mirror", lambda: None)
-        mirror_btn.command = lambda: (mirror_show("") if need_phone(mirror_show) is None else
-                                      self.mirror_screen(mirror_show))
-        # --- ftp client
-        section("Phone files over FTP", "Browse a phone that runs an FTP server app and copy files "
-                "without a cable.", "Connect…", lambda: (m.destroy(), self.open_ftp_client()))
-        # --- ftp server
-        ftp_btn, ftp_show = section(
-            "Share a PC folder over Wi-Fi", "Starts an FTP server on this PC. On the phone, connect "
-            "from any file manager with the details shown. Same Wi-Fi needed.", "Start", lambda: None)
+        def go(fn):
+            return lambda: (m.destroy(), fn())
+
+        tile("Back up phone", "Copy new photos, WhatsApp and downloads to this PC.", go(self.open_backup))
+        tile("Apps", "See installed apps. Uninstall them or save their APK files.", go(self.open_apps))
+
+        def mirror():
+            if need_phone():
+                show("")
+                self.mirror_screen(show)
+
+        tile("Mirror screen", "Show and control the phone on this PC (scrcpy).", mirror)
+        tile("Phone files over FTP", "Browse a phone running an FTP server app.", go(self.open_ftp_client))
+        ftp_t = tile("Share PC folder over Wi-Fi", "Start an FTP server so the phone can fetch files.", lambda: ftp_toggle())
 
         def ftp_toggle():
             if getattr(self, "_ftp", None) is not None:
                 self.stop_ftp()
-                ftp_btn.set_text("Start")
-                ftp_show("")
+                ftp_t.configure(text="Share PC folder over Wi-Fi")
+                show("FTP share stopped.")
                 return
             if ThreadedFTPServer is None:
-                ftp_show("FTP needs the pyftpdlib package:  pip install pyftpdlib", BAD)
+                show("FTP needs the pyftpdlib package:  pip install pyftpdlib", BAD)
                 return
             folder = filedialog.askdirectory(title="Choose the folder to share")
             if not folder:
@@ -1874,60 +2033,258 @@ class App(tk.Tk):
             try:
                 text = self.start_ftp(os.path.normpath(folder))
             except OSError as e:
-                ftp_show(f"Could not start: {e}", BAD)
+                show(f"Could not start: {e}", BAD)
                 return
-            ftp_show(text, TEXT, mono=True)
-            ftp_btn.set_text("Stop")
-
-        ftp_btn.command = ftp_toggle
-        if getattr(self, "_ftp", None) is not None:
-            ftp_show(self._ftp_text, TEXT, mono=True)
-            ftp_btn.set_text("Stop")
-        # --- screenshot
-        shot_btn, shot_show = section("Screenshot", "Saves the phone screen to Pictures\\ADB Screenshots on this PC.",
-                                      "Capture", lambda: None)
-
-        def shot_done(res, err):
-            shot_btn.set_enabled(True)
-            if err or not res:
-                shot_show(f"Screenshot failed: {err or 'no image'}", BAD)
-                return
-            shot_show("Saved " + res, OK)
-            self.log_write(f"Screenshot saved to {res}")
+            show(text + "\nClick the tile again to stop.", TEXT, mono=True)
+            ftp_t.configure(text="Sharing… (click to stop)")
 
         def shot_go():
-            serial = need_phone(shot_show)
-            if serial:
-                shot_btn.set_enabled(False)
-                shot_show("Capturing…")
-                self._bg(lambda: self.take_screenshot(serial), shot_done)
+            serial = need_phone()
+            if not serial:
+                return
+            show("Capturing…")
 
-        shot_btn.command = shot_go
-        # --- phone info
-        info_btn, info_show = section("Phone info", "Model, Android version, battery and storage.", "Show",
-                                      lambda: None)
+            def done(res, err):
+                if err or not res:
+                    show(f"Screenshot failed: {err or 'no image'}", BAD)
+                else:
+                    show("Saved " + res, OK)
+                    self.log_write(f"Screenshot saved to {res}")
 
-        def info_done(res, err):
-            info_btn.set_enabled(True)
-            if err or not res:
-                info_show(f"Could not read the phone: {err or 'no answer'}", BAD)
-            else:
-                info_show(res, TEXT, mono=True)
+            self._bg(lambda: self.take_screenshot(serial), done)
+
+        tile("Screenshot", "Save the phone screen to Pictures\\ADB Screenshots.", shot_go)
 
         def info_go():
-            serial = need_phone(info_show)
-            if serial:
-                info_btn.set_enabled(False)
-                info_show("Reading…")
-                self._bg(lambda: self.phone_info(serial), info_done)
+            serial = need_phone()
+            if not serial:
+                return
+            show("Reading…")
+            self._bg(lambda: self.phone_info(serial),
+                     lambda r, e: show(f"Could not read the phone: {e or 'no answer'}", BAD) if e or not r
+                     else show(r, TEXT, mono=True))
 
-        info_btn.command = info_go
+        tile("Phone info", "Model, Android version, battery and storage.", info_go)
+        tile("Send text or link", "Type text on the phone or open a link there.", go(self.open_text_tool))
+        tile("Notifications", "See phone notifications and messages on this PC.", go(self.open_notifications))
+        tile("History", "What you sent and saved before. Open folders, send again.", go(self.open_history))
+        if getattr(self, "_ftp", None) is not None:
+            show(self._ftp_text + "\nClick the tile again to stop.", TEXT, mono=True)
+            ftp_t.configure(text="Sharing… (click to stop)")
 
         bar = tk.Frame(b, bg=BG)
-        bar.pack(fill="x", pady=(px(18), 0))
+        bar.pack(fill="x", pady=(px(8), 0))
         RButton(bar, "Close", m.destroy, "ghost", height=40, pad=22).pack(side="right")
         m.present()
         m.fit_loop()
+
+    def open_folder(self, path):
+        try:
+            if sys.platform == "win32":
+                os.startfile(path)  # noqa: S606
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except Exception as e:  # noqa: BLE001
+            self.log_write(f"[warn] could not open {path}: {e}")
+
+    # ---- history
+    def open_history(self):
+        import datetime
+        m = Modal(self, "History", 600)
+        self._head(m, "History", "Your last transfers on this PC.")
+        hist = list(reversed(self._prefs.get("history") or []))
+        fr, lb = self._listbox(m.body, height=12, mode="browse")
+        fr.pack(fill="x")
+        verb = {"push": "Sent", "pull": "Saved", "backup": "Backed up", "install": "Installed"}
+        for h in hist:
+            when = datetime.datetime.fromtimestamp(h.get("t", 0)).strftime("%d %b  %H:%M")
+            what = f"{verb.get(h.get('kind'), 'Done')} {h.get('ok', 0)}"
+            if h.get("failed"):
+                what += f", {h['failed']} failed"
+            if h.get("cancelled"):
+                what += " (cancelled)"
+            size = f"  {human_size(h['bytes'])}" if h.get("bytes") else ""
+            lb.insert("end", f"{when}   {what}{size}   {h.get('device', '')}")
+        info = tk.Label(m.body, text="" if hist else "Nothing yet. Transfers show up here.", font=font(9), bg=BG,
+                        fg=MUTED, anchor="w", justify="left", wraplength=px(540))
+        info.pack(fill="x", pady=(px(8), px(12)))
+        bar = tk.Frame(m.body, bg=BG)
+        bar.pack(fill="x")
+        RButton(bar, "Close", m.destroy, "ghost", height=40, pad=20).pack(side="right")
+
+        def current():
+            sel = lb.curselection()
+            return hist[sel[0]] if sel else None
+
+        def open_dest():
+            h = current()
+            if not h:
+                info.configure(text="Select a row first.", fg=BAD)
+            elif h["kind"] in ("pull", "backup") and h.get("dest") and os.path.isdir(h["dest"]):
+                self.open_folder(h["dest"])
+            else:
+                info.configure(text="That entry has no folder on this PC.", fg=BAD)
+
+        def again():
+            h = current()
+            if not h:
+                info.configure(text="Select a row first.", fg=BAD)
+                return
+            have = [p for p in h.get("sources", []) if h["kind"] == "push" and os.path.exists(p)]
+            if not have:
+                info.configure(text="Only sent files that still exist on this PC can be sent again.", fg=BAD)
+                return
+            if self.sending:
+                info.configure(text="Wait for the current transfer to finish.", fg=BAD)
+                return
+            m.destroy()
+            self.set_direction("push")
+            self.after(300, lambda: self._add_paths(have))
+
+        def clear():
+            self._prefs["history"] = []
+            save_prefs(self._prefs)
+            lb.delete(0, "end")
+            hist.clear()
+            info.configure(text="History cleared.", fg=MUTED)
+
+        RButton(bar, "Clear", clear, "quiet", height=40, pad=16).pack(side="left")
+        RButton(bar, "Open folder", open_dest, "quiet", height=40, pad=18).pack(side="right", padx=(0, px(8)))
+        RButton(bar, "Send again", again, "quiet", height=40, pad=18).pack(side="right", padx=(0, px(8)))
+        m.present()
+
+    # ---- send text or a link
+    def open_text_tool(self):
+        m = Modal(self, "Send text or link", 480)
+        self._head(m, "Send text or link", "Type into the field that is open on the phone, or open a web address there.")
+        v = tk.StringVar()
+        Field(m.body, textvariable=v).pack(fill="x")
+        info = tk.Label(m.body, text="", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left", wraplength=px(420))
+        info.pack(fill="x", pady=(px(8), px(14)))
+        bar = tk.Frame(m.body, bg=BG)
+        bar.pack(fill="x")
+        RButton(bar, "Close", m.destroy, "ghost", height=40, pad=20).pack(side="right")
+        link_btn = RButton(bar, "Open link", None, "quiet", height=40, pad=18)
+        link_btn.pack(side="right", padx=(0, px(8)))
+        type_btn = RButton(bar, "Type text", None, "primary", height=40, pad=18, weight="bold")
+        type_btn.pack(side="right", padx=(0, px(8)))
+
+        def run(kind):
+            serial = self.selected_serial()
+            text = v.get().strip()
+            if not serial:
+                info.configure(text="Connect a phone first.", fg=BAD)
+                return
+            if not text:
+                info.configure(text="Type something first.", fg=BAD)
+                return
+            if kind == "type" and not text.isascii():
+                info.configure(text="Only English letters, numbers and symbols can be typed. "
+                                    "Use Open link for other text, or paste it on the phone.", fg=BAD)
+                return
+            type_btn.set_enabled(False)
+            link_btn.set_enabled(False)
+            info.configure(text="Sending…", fg=MUTED)
+
+            def work():
+                if kind == "type":
+                    return self._adb_shell(serial, "input text " + shlex.quote(text.replace(" ", "%s")), 15)
+                url = text if re.match(r"^[a-z][a-z0-9+.-]*:", text, re.I) else "https://" + text
+                return self._adb_shell(serial, "am start -a android.intent.action.VIEW -d " + shlex.quote(url), 15)
+
+            def done(res, err):
+                type_btn.set_enabled(True)
+                link_btn.set_enabled(True)
+                if err or (res and "Error" in res):
+                    info.configure(text=f"Failed: {err or res}", fg=BAD)
+                else:
+                    info.configure(text="Sent." if kind == "type" else "Opened on the phone.", fg=OK)
+
+            self._bg(work, done)
+
+        type_btn.command = lambda: run("type")
+        link_btn.command = lambda: run("link")
+        m.present()
+
+    # ---- notifications
+    @staticmethod
+    def parse_notifications(text):
+        """[(package, title, text)] from `dumpsys notification --noredact`."""
+        out, seen = [], set()
+        blocks = re.split(r"(?:^|\n)\s*NotificationRecord\(", text)[1:]
+        for blk in blocks:
+            pm = re.search(r"pkg=(\S+)", blk)
+            tm = re.search(r"android\.title=(?:\w+ \()?(.*?)\)?\s*$", blk, re.M)
+            xm = re.search(r"android\.text=(?:\w+ \()?(.*?)\)?\s*$", blk, re.M)
+            if not pm or not (tm or xm):
+                continue
+            item = (pm.group(1), (tm.group(1) if tm else "").strip(), (xm.group(1) if xm else "").strip())
+            if item[1] in ("", "null") and item[2] in ("", "null"):
+                continue
+            if item not in seen:
+                seen.add(item)
+                out.append(item)
+        return out
+
+    def open_notifications(self):
+        serial = self.selected_serial()
+        if not serial:
+            self.alert("No phone selected", "Connect a phone first, then open Notifications again.", "info")
+            return
+        m = Modal(self, "Notifications", 560)
+        self._head(m, "Notifications", "What the phone is showing now. New ones appear at the top while this window is open.")
+        fr, lb = self._listbox(m.body, height=12, mode="browse")
+        fr.pack(fill="x")
+        info = tk.Label(m.body, text="Reading…", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
+                        wraplength=px(500))
+        info.pack(fill="x", pady=(px(8), px(12)))
+        bar = tk.Frame(m.body, bg=BG)
+        bar.pack(fill="x")
+        RButton(bar, "Close", m.destroy, "ghost", height=40, pad=20).pack(side="right")
+        state = {"seen": set(), "lines": [], "busy": False}
+
+        def refresh():
+            if state["busy"]:
+                return
+            state["busy"] = True
+
+            def work():
+                return self.parse_notifications(self._adb_shell(serial, "dumpsys notification --noredact", 20))
+
+            def done(res, err):
+                state["busy"] = False
+                if err:
+                    info.configure(text=f"Could not read notifications: {err}", fg=BAD)
+                    return
+                now = time.strftime("%H:%M")
+                fresh = [it for it in (res or []) if it not in state["seen"]]
+                for it in reversed(fresh):
+                    state["seen"].add(it)
+                    pkg = it[0].split(".")[-1]
+                    body = " - ".join(x for x in (it[1], it[2]) if x and x != "null")
+                    state["lines"].insert(0, f"{now}   {pkg}:  {body}")
+                if fresh:
+                    lb.delete(0, "end")
+                    for ln in state["lines"][:200]:
+                        lb.insert("end", ln)
+                info.configure(text=f"{len(state['lines'])} notifications" if state["lines"]
+                               else "No notifications right now.", fg=MUTED)
+
+            self._bg(work, done)
+
+        def loop():
+            try:
+                if not m.winfo_exists():
+                    return
+                refresh()
+                m.after(5000, loop)
+            except tk.TclError:
+                pass
+
+        loop()
+        m.present()
 
     # ---- shared helpers for the tool windows
     def _listbox(self, parent, height=10, mode="extended"):
@@ -2063,9 +2420,13 @@ class App(tk.Tk):
                 dest.set(os.path.normpath(p))
 
         RButton(row, "Browse", pick, "quiet", height=40, pad=14).pack(side="left", padx=(px(8), 0))
-        msg = tk.Label(m.body, text="A dated folder is created inside, so backups never overwrite each other.",
+        msg = tk.Label(m.body, text="Each phone gets its own folder. Files already saved are skipped, so the "
+                                    "next backup only copies what is new.",
                        font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left", wraplength=px(440))
-        msg.pack(fill="x", pady=(px(8), px(16)))
+        msg.pack(fill="x", pady=(px(8), px(8)))
+        offer = tk.BooleanVar(value=self._prefs.get("auto_backup") != "never")
+        CheckRow(m.body, "Offer a backup when a phone connects", "Asks first, every time a new phone is plugged in",
+                 offer).pack(fill="x", pady=(0, px(8)))
         bar = tk.Frame(m.body, bg=BG)
         bar.pack(fill="x")
         go_btn = RButton(bar, "Start backup", None, "primary", height=40, pad=24, weight="bold")
@@ -2080,10 +2441,10 @@ class App(tk.Tk):
                 return
             self._prefs["backup_sets"] = {k: v.get() for k, v in vars_.items()}
             self._prefs["backup_dir"] = dest.get().strip()
+            self._prefs["auto_backup"] = "ask" if offer.get() else "never"
             save_prefs(self._prefs)
-            target = os.path.join(dest.get().strip(), datetime.date.today().isoformat())
             m.destroy()
-            self.begin_backup(res, target)
+            self.begin_backup(res, self.backup_target(self.selected_serial(), dest.get().strip()))
 
         def start():
             serial = self.selected_serial()
@@ -2100,30 +2461,149 @@ class App(tk.Tk):
             go_btn.set_enabled(False)
             msg.configure(text="Looking for folders on the phone…", fg=MUTED)
 
-            def find():
-                out = []
-                for _k, paths, first in chosen:
-                    hit = [p for p in paths if "y" in self._adb_shell(serial, f"test -d {shlex.quote(p)} && echo y")]
-                    out += hit[:1] if first else hit
-                return out
-
-            self._bg(find, found)
+            self._bg(lambda: self.find_backup_paths(serial, chosen), found)
 
         go_btn.command = start
         m.present()
 
+    def find_backup_paths(self, serial, chosen):
+        out = []
+        for _k, paths, first in chosen:
+            hit = [p for p in paths if "y" in self._adb_shell(serial, f"test -d {shlex.quote(p)} && echo y")]
+            out += hit[:1] if first else hit
+        return out
+
+    def backup_target(self, serial, base):
+        name = re.sub(r'[<>:"/\\|?*]+', "", self.models.get(serial, "") or "Phone").strip() or "Phone"
+        return os.path.join(base or os.path.join(os.path.expanduser("~"), "Documents", "Phone backup"), name)
+
     def begin_backup(self, paths, target):
         self.save_var.set(target)
         self.set_direction("pull")
+        self.after(700, lambda: self._start_sync(paths, target))
 
-        def go():
-            if self.sending:
+    def _start_sync(self, roots, dest):
+        if self.sending or (self.worker and self.worker.is_alive()):
+            return
+        serial = self.selected_serial()
+        if not serial:
+            self.alert("No phone selected", "Connect a phone first.", "error")
+            return
+        try:
+            adb = self.adb()
+            os.makedirs(dest, exist_ok=True)
+        except (OSError, FileNotFoundError) as e:
+            self.alert("Can't start the backup", str(e), "error")
+            return
+        self._run_kind, self._run_sources = "backup", list(roots)
+        self.cancel_flag.clear()
+        self.sending = True
+        self.phonelist.reset_states()
+        self.phonelist.set_removable(False)
+        self.send_btn.set_text("Backing up…")
+        self.send_btn.set_enabled(False)
+        self.cancel_btn.pack(side="right", padx=(0, px(8)))
+        self._bytes = self._last_bytes = 0
+        self._total = 0
+        self._disp, self._speed = 0.0, 0.0
+        self._t0 = self._last_t = time.time()
+        self._index = (0, 0)
+        self.progress.set(0, ACCENT)
+        self.stats_lbl.configure(text="")
+        self.route.set_mode("sending", "Looking for new files…")
+        self.set_status("Looking for new files…")
+        self.worker = threading.Thread(target=self._sync_worker, args=(adb, serial, list(roots), dest), daemon=True)
+        self.worker.start()
+        self.after(33, self._tick)
+
+    def _sync_worker(self, adb, serial, roots, dest):
+        q = self.q
+        ok = failed = 0
+        try:
+            todo, bulk = [], []
+            for root in roots:
+                if self.cancel_flag.is_set():
+                    break
+                parent = posixpath.dirname(root.rstrip("/"))
+                base_local = os.path.join(dest, posixpath.basename(root.rstrip("/")))
+                if not os.path.isdir(base_local):
+                    size = self._remote_du(adb, serial, root)
+                    bulk.append((root, size))
+                    continue
+                out = self._adb_shell(serial, "find " + shlex.quote(root) +
+                                      " -type f -exec stat -c '%s %n' {} +", 600)
+                for line in out.splitlines():
+                    try:
+                        sz, rp = line.split(" ", 1)
+                        sz = int(sz)
+                    except ValueError:
+                        continue
+                    if "/.thumbnails/" in rp or "/.trashed-" in rp:
+                        continue
+                    local = os.path.join(dest, *rp[len(parent):].strip("/").split("/"))
+                    if os.path.isfile(local) and os.path.getsize(local) == sz:
+                        continue
+                    todo.append((rp, local, sz))
+            total_bytes = sum(s for _r, _l, s in todo) + sum(s for _r, s in bulk)
+            count = len(todo) + len(bulk)
+            q.put(("total", total_bytes))
+            q.put(("log", f"Backup: {len(todo)} new file(s) and {len(bulk)} new folder(s) to copy"))
+            if not count:
+                q.put(("status", "Everything is already backed up"))
+                q.put(("done", 0, 0, False, dest))
                 return
-            self.sel = list(paths)
-            self._update_count()
-            self._start_pull()
-
-        self.after(900, go)
+            base = 0
+            n = 0
+            for rp, size in bulk:
+                if self.cancel_flag.is_set():
+                    break
+                n += 1
+                q.put(("index", n, count))
+                q.put(("status", f"Saving {posixpath.basename(rp)}"))
+                local = os.path.join(dest, posixpath.basename(rp.rstrip("/")))
+                stop = threading.Event()
+                threading.Thread(target=self._poll_local, args=(local, size, base, stop, q), daemon=True).start()
+                self.proc = subprocess.Popen([adb, "-s", serial, "pull", "-a", rp, dest], stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.STDOUT, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+                self.proc.wait()
+                stop.set()
+                if self.cancel_flag.is_set():
+                    break
+                base += size
+                if self.proc.returncode == 0:
+                    ok += 1
+                else:
+                    failed += 1
+                    q.put(("log", f"[failed] {rp}"))
+                q.put(("bytes", base))
+            for rp, local, size in todo:
+                if self.cancel_flag.is_set():
+                    break
+                n += 1
+                q.put(("index", n, count))
+                q.put(("status", f"Saving {posixpath.basename(rp)}"))
+                os.makedirs(os.path.dirname(local), exist_ok=True)
+                self.proc = subprocess.Popen([adb, "-s", serial, "pull", "-a", rp, local],
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, env=ADB_ENV,
+                                             creationflags=CREATE_NO_WINDOW)
+                self.proc.wait()
+                if self.cancel_flag.is_set():
+                    try:
+                        os.remove(local)
+                    except OSError:
+                        pass
+                    break
+                base += size
+                if self.proc.returncode == 0:
+                    ok += 1
+                else:
+                    failed += 1
+                    q.put(("log", f"[failed] {rp}"))
+                q.put(("bytes", base))
+            q.put(("done", ok, failed, self.cancel_flag.is_set(), dest))
+        except Exception as e:  # noqa: BLE001
+            q.put(("log", f"[error] {e}"))
+            q.put(("done", ok, failed + 1, False, dest))
 
     # ---- apps
     def open_apps(self):
@@ -3311,6 +3791,8 @@ class App(tk.Tk):
             self.alert("adb not found", str(e), "error")
             return
 
+        if not self._preflight(serial, sum(self.sizes.get(p, 0) for p in self.items)):
+            return
         self.cancel_flag.clear()
         self.sending = True
         self.filelist.reset_states()
@@ -3361,7 +3843,7 @@ class App(tk.Tk):
 
     def _transfer_worker(self, adb, serial, dest, items):
         q = self.q
-        ok = failed = 0
+        ok = failed = skipped = 0
         try:
             sizes = {p: self.sizes.get(p) if p in self.sizes else path_size(p) for p in items}
             q.put(("total", sum(sizes.values())))
@@ -3384,6 +3866,15 @@ class App(tk.Tk):
                     break
                 name = os.path.basename(path.rstrip("/\\")) or path
                 size = sizes[path]
+                if not os.path.isdir(path) and self._same_on_phone(adb, serial, dest + name, path, size):
+                    skipped += 1
+                    ok += 1
+                    base += size
+                    q.put(("file", path, "done"))
+                    q.put(("index", i, total))
+                    q.put(("log", f"= {name} is already on the phone, skipped"))
+                    q.put(("bytes", base))
+                    continue
                 q.put(("file", path, "sending"))
                 q.put(("index", i, total))
                 q.put(("status", f"Sending {name}"))
@@ -3426,10 +3917,60 @@ class App(tk.Tk):
                     q.put(("log", f"[failed] {name}: {last}"))
                 q.put(("bytes", base))
 
+            if skipped:
+                q.put(("log", f"{skipped} file(s) skipped because they were already on the phone"))
             q.put(("done", ok, failed, self.cancel_flag.is_set(), dest))
         except Exception as e:
             q.put(("log", f"[error] {e}"))
             q.put(("done", ok, failed + 1, False, dest))
+
+    @staticmethod
+    def _same_on_phone_cmd(adb, serial, remote):
+        return [adb, "-s", serial, "shell", "stat", "-c", "'%s %Y'", shlex.quote(remote)]
+
+    def _same_on_phone(self, adb, serial, remote, local, size):
+        """True when the phone already has this file with the same size and modified time."""
+        try:
+            r = subprocess.run(self._same_on_phone_cmd(adb, serial, remote), capture_output=True, text=True,
+                               timeout=10, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+            a, b = r.stdout.split()[:2]
+            return int(a) == size and abs(int(b) - int(os.path.getmtime(local))) <= 2
+        except Exception:  # noqa: BLE001
+            return False
+
+    def phone_status(self, serial):
+        """(free bytes on /sdcard or None, battery percent or None, charging)."""
+        free = level = None
+        charging = False
+        try:
+            df = self._adb_shell(serial, "df /sdcard", 10).splitlines()
+            if len(df) > 1:
+                free = int(df[-1].split()[3]) * 1024
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            for line in self._adb_shell(serial, "dumpsys battery", 10).splitlines():
+                line = line.strip()
+                if line.startswith("level:"):
+                    level = int(line.split(":", 1)[1])
+                elif line.startswith(("AC powered: true", "USB powered: true", "Wireless powered: true")):
+                    charging = True
+        except Exception:  # noqa: BLE001
+            pass
+        return free, level, charging
+
+    def _preflight(self, serial, total):
+        """Warn before sending when the phone is nearly full or about to die."""
+        free, level, charging = self.phone_status(serial)
+        if free is not None and total and total > free:
+            return self.confirm("Not enough space",
+                                f"These files need {human_size(total)} but the phone has {human_size(free)} free. "
+                                "The transfer will probably fail.", "Send anyway")
+        if level is not None and level < 15 and not charging and total > 200 * 1024 * 1024:
+            return self.confirm("Battery is low",
+                                f"The phone is at {level}% and not charging. A long transfer may be cut off.",
+                                "Send anyway")
+        return True
 
     def _tick(self):
         """Animation + live stats while a transfer is running."""
@@ -3922,11 +4463,31 @@ class App(tk.Tk):
             q.put(("log", f"[error] {e}"))
             q.put(("done", ok, failed + 1, False, dest))
 
+    def _record_history(self, ok, failed, cancelled, dest, elapsed):
+        kind = getattr(self, "_run_kind", None) or self.mode
+        self._run_kind = None
+        sources = getattr(self, "_run_sources", None)
+        if sources is None:
+            sources = list(self.items) if kind == "push" else []
+        self._run_sources = None
+        entry = {"t": int(time.time()), "kind": kind, "ok": ok, "failed": failed, "cancelled": bool(cancelled),
+                 "bytes": int(self._total or 0), "secs": round(elapsed, 1), "dest": dest or "",
+                 "device": self.models.get(self.selected_serial() or "", "") if hasattr(self, "models") else "",
+                 "sources": sources[:20]}
+        hist = (self._prefs.get("history") or [])[-99:]
+        hist.append(entry)
+        self._prefs["history"] = hist
+        save_prefs(self._prefs)
+
     def _finish(self, ok, failed, cancelled, dest):
         word = {"pull": "Saved", "install": "Installed"}.get(self.mode, "Sent")
         self.progress.phase = None
         self.sending = False
         elapsed = max(time.time() - self._t0, 0.1)
+        try:
+            self._record_history(ok, failed, cancelled, dest, elapsed)
+        except Exception:  # noqa: BLE001
+            pass
         self._active_list().set_removable(True)
         self.send_btn.set_text(self._action_text())
         self.send_btn.set_enabled(True)
@@ -4010,9 +4571,30 @@ class App(tk.Tk):
         self.after(50, self._drain_queue)
 
 
+IPC_PORT = 47631
+
+
+def send_to_running(paths):
+    """Hand files to an already running copy of the app. True when one answered."""
+    import socket
+    try:
+        with socket.create_connection(("127.0.0.1", IPC_PORT), timeout=0.8) as c:
+            c.settimeout(1.5)
+            c.sendall((json.dumps({"paths": paths}) + "\n").encode("utf-8"))
+            return c.recv(8).startswith(b"ok")
+    except OSError:
+        return False
+
+
 def main():
     enable_dpi_awareness()
-    App().mainloop()
+    paths = [os.path.abspath(a) for a in sys.argv[1:] if os.path.exists(a)]
+    if send_to_running(paths):
+        return
+    app = App()
+    if paths:
+        app.after(700, lambda: app._open_with(paths))
+    app.mainloop()
 
 
 if __name__ == "__main__":
