@@ -2286,7 +2286,7 @@ class App(tk.Tk):
                 with urllib.request.urlopen(req, timeout=20) as r:
                     rel = json.load(r)
                 for a in rel.get("assets", []):
-                    if re.match(r"scrcpy-win64-v[\\d.]+\\.zip$", a["name"]):
+                    if a["name"].startswith("scrcpy-win64-") and a["name"].endswith(".zip"):
                         url = a["browser_download_url"]
                         break
                 if not url:
@@ -2344,11 +2344,11 @@ class App(tk.Tk):
             ftp.cwd(path)
             ftp.retrlines("LIST", lines.append)
             for ln in lines:
-                mt = re.match(r"^([\\-dl])[rwxsStT\\-]{9}\\S*\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+\\S+\\s+\\S+\\s+\\S+\\s+(.+)$", ln)
+                mt = re.match(r"^([\-dl])[rwxsStT\-]{9}\S*\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+(.+)$", ln)
                 if mt:
                     name = mt.group(3).split(" -> ")[0]
                     out.append((name, mt.group(1) != "-", int(mt.group(2))))
-        safe = [e for e in out if e[0] not in (".", "..") and "/" not in e[0] and "\\\\" not in e[0]]
+        safe = [e for e in out if e[0] not in (".", "..") and "/" not in e[0] and "\\" not in e[0]]
         return sorted(safe, key=lambda e: (not e[1], e[0].lower()))
 
     def _ftp_get(self, ftp, rpath, is_dir, local_dir, prog):
