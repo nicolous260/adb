@@ -2255,8 +2255,13 @@ class App(tk.Tk):
         m = Modal(self, "Send text or link", 480)
         self._head(m, "Send text or link", "Type into the field that is open on the phone, or open a web address there.")
         v = tk.StringVar()
-        Field(m.body, textvariable=v).pack(fill="x")
-        info = tk.Label(m.body, text="", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left", wraplength=px(420))
+        fld = Field(m.body, textvariable=v)
+        fld.pack(fill="x")
+        fld.entry.focus_set()
+        fld.entry.bind("<Return>", lambda e: type_btn.command())
+        info = tk.Label(m.body, text="Tip: open the app and tap the text box on the phone first. A link without a dot "
+                                     "is searched on Google.", font=font(9), bg=BG, fg=MUTED, anchor="w",
+                        justify="left", wraplength=px(420))
         info.pack(fill="x", pady=(px(8), px(14)))
         bar = tk.Frame(m.body, bg=BG)
         bar.pack(fill="x")
@@ -2285,17 +2290,37 @@ class App(tk.Tk):
 
             def work():
                 if kind == "type":
-                    return self._adb_shell(serial, "input text " + shlex.quote(text.replace(" ", "%s")), 15)
-                url = text if re.match(r"^[a-z][a-z0-9+.-]*:", text, re.I) else "https://" + text
-                return self._adb_shell(serial, "am start -a android.intent.action.VIEW -d " + shlex.quote(url), 15)
+                    lines = text.replace("\r\n", "\n").split("\n")
+                    for n, line in enumerate(lines):
+                        if line:
+                            rc, out = self._adb_run(serial, "input text " + shlex.quote(line.replace(" ", "%s")))
+                            if rc != 0 or "xception" in out or "rror" in out:
+                                return False, out or "the phone refused the text"
+                        if n < len(lines) - 1:
+                            self._adb_run(serial, "input keyevent 66")
+                    return True, ""
+                if re.match(r"^[a-z][a-z0-9+.-]*:", text, re.I):
+                    url = text
+                elif "." in text and " " not in text:
+                    url = "https://" + text
+                else:
+                    from urllib.parse import quote_plus
+                    url = "https://www.google.com/search?q=" + quote_plus(text)
+                self._adb_run(serial, "input keyevent 224")  # wake the screen
+                rc, out = self._adb_run(serial, "am start -a android.intent.action.VIEW -d " + shlex.quote(url))
+                if rc != 0 or "Error" in out or "xception" in out:
+                    return False, out or "no app on the phone could open it"
+                return True, ""
 
             def done(res, err):
                 type_btn.set_enabled(True)
                 link_btn.set_enabled(True)
-                if err or (res and "Error" in res):
-                    info.configure(text=f"Failed: {err or res}", fg=BAD)
+                if err:
+                    info.configure(text=f"Failed: {err}", fg=BAD)
+                elif not res[0]:
+                    info.configure(text=f"Failed: {ellipsize(res[1].strip(), font(9), px(400))}", fg=BAD)
                 else:
-                    info.configure(text="Sent." if kind == "type" else "Opened on the phone.", fg=OK)
+                    info.configure(text="Typed on the phone." if kind == "type" else "Opened on the phone.", fg=OK)
 
             self._bg(work, done)
 
@@ -2413,6 +2438,12 @@ class App(tk.Tk):
         m.present()
         m.wait_window()
         return res["v"]
+
+    def _adb_run(self, serial, cmd, timeout=20):
+        """(return code, stdout + stderr) of one command on the phone."""
+        r = subprocess.run([self.adb(), "-s", serial, "shell", cmd], capture_output=True, text=True,
+                           timeout=timeout, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+        return r.returncode, (r.stdout + r.stderr).strip()
 
     def _adb_shell(self, serial, cmd, timeout=30):
         r = subprocess.run([self.adb(), "-s", serial, "shell", cmd], capture_output=True, text=True,
