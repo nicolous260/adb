@@ -376,6 +376,14 @@ def is_installed():
     return os.path.isfile(os.path.join(os.path.dirname(sys.executable), "unins000.exe"))
 
 
+def find_scrcpy():
+    exe = "scrcpy.exe" if sys.platform == "win32" else "scrcpy"
+    for root, _dirs, files in os.walk(os.path.join(managed_dir(), "scrcpy")):
+        if exe in files:
+            return os.path.join(root, exe)
+    return shutil.which("scrcpy") or ""
+
+
 def adb_exe_name():
     return "adb.exe" if sys.platform == "win32" else "adb"
 
@@ -1136,6 +1144,18 @@ class Modal(tk.Toplevel):
         self.body.pack(fill="both", expand=True)
         self.bind("<Escape>", lambda e: self.destroy())
 
+    def fit_loop(self):
+        """Grow or shrink to the content as it changes."""
+        try:
+            if not self.winfo_exists():
+                return
+            h = self.winfo_reqheight()
+            if h != self.winfo_height():
+                self.geometry(f"{self.winfo_width()}x{h}")
+            self.after(150, self.fit_loop)
+        except tk.TclError:
+            pass
+
     def present(self):
         self.update_idletasks()
         w = max(self.winfo_reqwidth(), self.min_w)
@@ -1787,43 +1807,66 @@ class App(tk.Tk):
                     return
             except tk.TclError:
                 pass
-        m = self._tools_modal = Modal(self, "Tools", 500)
+        m = self._tools_modal = Modal(self, "Tools", 540)
         b = m.body
         tk.Label(b, text="Tools", font=font(14, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
 
-        def section(title, text):
-            tk.Frame(b, bg=LINE, height=1).pack(fill="x", pady=(px(16), px(14)))
+        def section(title, text, btn_text, cmd, kind="quiet"):
+            tk.Frame(b, bg=LINE, height=1).pack(fill="x", pady=(px(12), px(12)))
             row = tk.Frame(b, bg=BG)
             row.pack(fill="x")
             col = tk.Frame(row, bg=BG)
             col.pack(side="left", fill="x", expand=True)
             tk.Label(col, text=title, font=font(11, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
             tk.Label(col, text=text, font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
-                     wraplength=px(300)).pack(fill="x", pady=(px(2), 0))
-            return row
+                     wraplength=px(330)).pack(fill="x", pady=(px(2), 0))
+            btn = RButton(row, btn_text, cmd, kind, height=36, pad=18)
+            btn.pack(side="right", padx=(px(12), 0))
+            out = tk.Label(b, text="", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
+                           wraplength=px(480))
 
-        # --- Wi-Fi share (FTP)
-        row = section("Share a folder over Wi-Fi",
-                      "Starts an FTP server on this PC. On the phone, open any file manager or FTP app "
-                      "and connect with the details below. Both must be on the same Wi-Fi.")
-        ftp_btn = RButton(row, "Start", None, "primary", height=36, pad=18)
-        ftp_btn.pack(side="right", padx=(px(12), 0))
-        info = tk.Label(b, text="", font=font(9, mono=True), bg=BG, fg=MUTED, anchor="w", justify="left")
-        info.pack(fill="x", pady=(px(8), 0))
+            def show(text, color=MUTED, mono=False):
+                out.configure(text=text, fg=color, font=font(9, mono=mono))
+                if text:
+                    out.pack(fill="x", pady=(px(8), 0), after=row)
+                else:
+                    out.pack_forget()
+            return btn, show
 
-        def ftp_sync():
-            running = getattr(self, "_ftp", None) is not None
-            ftp_btn.set_text("Stop" if running else "Start")
-            if not running:
-                info.configure(text="", fg=MUTED)
+        def need_phone(show):
+            serial = self.selected_serial()
+            if not serial:
+                show("Connect a phone first.", BAD)
+            return serial
+
+        # --- back up
+        section("Back up phone", "Copy photos, WhatsApp, downloads and more to this PC in one go.",
+                "Back up…", lambda: (m.destroy(), self.open_backup()))
+        # --- apps
+        section("Apps", "See what is installed. Uninstall apps or save their APK files.",
+                "Manage…", lambda: (m.destroy(), self.open_apps()))
+        # --- mirror
+        mirror_btn, mirror_show = section(
+            "Mirror screen", "Show and control the phone screen on this PC. Uses scrcpy, which is "
+            "downloaded the first time.", "Mirror", lambda: None)
+        mirror_btn.command = lambda: (mirror_show("") if need_phone(mirror_show) is None else
+                                      self.mirror_screen(mirror_show))
+        # --- ftp client
+        section("Phone files over FTP", "Browse a phone that runs an FTP server app and copy files "
+                "without a cable.", "Connect…", lambda: (m.destroy(), self.open_ftp_client()))
+        # --- ftp server
+        ftp_btn, ftp_show = section(
+            "Share a PC folder over Wi-Fi", "Starts an FTP server on this PC. On the phone, connect "
+            "from any file manager with the details shown. Same Wi-Fi needed.", "Start", lambda: None)
 
         def ftp_toggle():
             if getattr(self, "_ftp", None) is not None:
                 self.stop_ftp()
-                ftp_sync()
+                ftp_btn.set_text("Start")
+                ftp_show("")
                 return
             if ThreadedFTPServer is None:
-                info.configure(text="FTP needs the pyftpdlib package:  pip install pyftpdlib", fg=BAD)
+                ftp_show("FTP needs the pyftpdlib package:  pip install pyftpdlib", BAD)
                 return
             folder = filedialog.askdirectory(title="Choose the folder to share")
             if not folder:
@@ -1831,85 +1874,719 @@ class App(tk.Tk):
             try:
                 text = self.start_ftp(os.path.normpath(folder))
             except OSError as e:
-                info.configure(text=f"Could not start: {e}", fg=BAD)
+                ftp_show(f"Could not start: {e}", BAD)
                 return
-            info.configure(text=text, fg=TEXT)
-            ftp_sync()
+            ftp_show(text, TEXT, mono=True)
+            ftp_btn.set_text("Stop")
 
         ftp_btn.command = ftp_toggle
         if getattr(self, "_ftp", None) is not None:
-            info.configure(text=self._ftp_text, fg=TEXT)
+            ftp_show(self._ftp_text, TEXT, mono=True)
             ftp_btn.set_text("Stop")
-
         # --- screenshot
-        row = section("Screenshot", "Captures the phone screen and saves it to Pictures\\ADB Screenshots on this PC.")
-        shot_btn = RButton(row, "Capture", None, "quiet", height=36, pad=18)
-        shot_btn.pack(side="right", padx=(px(12), 0))
-        shot_lbl = tk.Label(b, text="", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
-                            wraplength=px(440))
-        shot_lbl.pack(fill="x", pady=(px(8), 0))
+        shot_btn, shot_show = section("Screenshot", "Saves the phone screen to Pictures\\ADB Screenshots on this PC.",
+                                      "Capture", lambda: None)
 
         def shot_done(res, err):
             shot_btn.set_enabled(True)
             if err or not res:
-                shot_lbl.configure(text=f"Screenshot failed: {err or 'no image'}", fg=BAD)
+                shot_show(f"Screenshot failed: {err or 'no image'}", BAD)
                 return
-            shot_lbl.configure(text="Saved " + res, fg=OK)
+            shot_show("Saved " + res, OK)
             self.log_write(f"Screenshot saved to {res}")
 
         def shot_go():
-            serial = self.selected_serial()
-            if not serial:
-                shot_lbl.configure(text="Connect a phone first.", fg=BAD)
-                return
-            shot_btn.set_enabled(False)
-            shot_lbl.configure(text="Capturing…", fg=MUTED)
-            self._bg(lambda: self.take_screenshot(serial), shot_done)
+            serial = need_phone(shot_show)
+            if serial:
+                shot_btn.set_enabled(False)
+                shot_show("Capturing…")
+                self._bg(lambda: self.take_screenshot(serial), shot_done)
 
         shot_btn.command = shot_go
-
         # --- phone info
-        row = section("Phone info", "Model, Android version, battery and storage.")
-        info_btn = RButton(row, "Show", None, "quiet", height=36, pad=18)
-        info_btn.pack(side="right", padx=(px(12), 0))
-        info_lbl = tk.Label(b, text="", font=font(9, mono=True), bg=BG, fg=TEXT, anchor="w", justify="left")
-        info_lbl.pack(fill="x", pady=(px(8), 0))
+        info_btn, info_show = section("Phone info", "Model, Android version, battery and storage.", "Show",
+                                      lambda: None)
 
         def info_done(res, err):
             info_btn.set_enabled(True)
             if err or not res:
-                info_lbl.configure(text=f"Could not read the phone: {err or 'no answer'}", fg=BAD)
+                info_show(f"Could not read the phone: {err or 'no answer'}", BAD)
             else:
-                info_lbl.configure(text=res, fg=TEXT)
+                info_show(res, TEXT, mono=True)
 
         def info_go():
-            serial = self.selected_serial()
-            if not serial:
-                info_lbl.configure(text="Connect a phone first.", fg=BAD)
-                return
-            info_btn.set_enabled(False)
-            info_lbl.configure(text="Reading…", fg=MUTED)
-            self._bg(lambda: self.phone_info(serial), info_done)
+            serial = need_phone(info_show)
+            if serial:
+                info_btn.set_enabled(False)
+                info_show("Reading…")
+                self._bg(lambda: self.phone_info(serial), info_done)
 
         info_btn.command = info_go
 
         bar = tk.Frame(b, bg=BG)
-        bar.pack(fill="x", pady=(px(20), 0))
+        bar.pack(fill="x", pady=(px(18), 0))
         RButton(bar, "Close", m.destroy, "ghost", height=40, pad=22).pack(side="right")
         m.present()
+        m.fit_loop()
 
-        def fit():  # grow or shrink to the content as results appear
+    # ---- shared helpers for the tool windows
+    def _listbox(self, parent, height=10, mode="extended"):
+        fr = tk.Frame(parent, bg=LINE, padx=1, pady=1)
+        lb = tk.Listbox(fr, height=height, selectmode=mode, bg=RAISED, fg=TEXT, relief="flat", bd=0,
+                        highlightthickness=0, activestyle="none", selectbackground=ACCENT,
+                        selectforeground=ACCENT_INK, font=font(10), exportselection=False)
+        sb = ttk.Scrollbar(fr, orient="vertical", style="Dark.Vertical.TScrollbar", command=lb.yview)
+        lb.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        lb.pack(side="left", fill="both", expand=True)
+        return fr, lb
+
+    def _head(self, m, title, sub=None):
+        tk.Label(m.body, text=title, font=font(14, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
+        if sub:
+            tk.Label(m.body, text=sub, font=font(10), bg=BG, fg=MUTED, anchor="w", justify="left",
+                     wraplength=px(480)).pack(fill="x", pady=(px(4), px(14)))
+
+    def confirm(self, title, body, ok_text="OK"):
+        m = Modal(self, title, 420)
+        res = {"v": False}
+        tk.Label(m.body, text=title, font=font(14, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
+        tk.Label(m.body, text=body, font=font(10), bg=BG, fg=MUTED, justify="left", anchor="w",
+                 wraplength=px(360)).pack(fill="x", pady=(px(12), px(20)))
+        bar = tk.Frame(m.body, bg=BG)
+        bar.pack(fill="x")
+        RButton(bar, ok_text, lambda: (res.update(v=True), m.destroy()), "primary", height=40, pad=24,
+                weight="bold").pack(side="right")
+        RButton(bar, "Cancel", m.destroy, "ghost", height=40, pad=20).pack(side="right", padx=(0, px(8)))
+        m.present()
+        m.wait_window()
+        return res["v"]
+
+    def _adb_shell(self, serial, cmd, timeout=30):
+        r = subprocess.run([self.adb(), "-s", serial, "shell", cmd], capture_output=True, text=True,
+                           timeout=timeout, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+        return r.stdout.strip()
+
+    def run_download(self, title, sub, worker, on_ok):
+        """Progress window for a download. worker(qq, cancel) reports prog/status/done messages."""
+        m = Modal(self, title, 440)
+        b = m.body
+        tk.Label(b, text=title, font=font(14, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
+        tk.Label(b, text=sub, font=font(10), bg=BG, fg=MUTED, anchor="w").pack(fill="x", pady=(px(4), px(16)))
+        bar = ProgressBar(b, bg=BG)
+        bar.pack(fill="x")
+        status = tk.Label(b, text="Starting…", font=font(9, mono=True), bg=BG, fg=MUTED, anchor="w",
+                          wraplength=px(380), justify="left")
+        status.pack(fill="x", pady=(px(12), px(24)))
+        cancel = threading.Event()
+        qq = queue.Queue()
+
+        def close():
+            cancel.set()
             try:
-                if not m.winfo_exists():
-                    return
-                h = m.winfo_reqheight()
-                if h != m.winfo_height():
-                    m.geometry(f"{m.winfo_width()}x{h}")
-                m.after(150, fit)
+                m.destroy()
             except tk.TclError:
                 pass
 
-        m.after(150, fit)
+        btn = RButton(b, "Cancel", close, "ghost", height=40, pad=22)
+        btn.pack(anchor="e")
+        m.protocol("WM_DELETE_WINDOW", close)
+
+        def poll():
+            try:
+                if not m.winfo_exists():
+                    return
+                while True:
+                    msg = qq.get_nowait()
+                    if msg[0] == "prog":
+                        _k, got, total = msg
+                        if total:
+                            bar.set(got / total)
+                            status.configure(text=f"{human_size(got)} of {human_size(total)}")
+                        else:
+                            status.configure(text=human_size(got))
+                    elif msg[0] == "status":
+                        status.configure(text=msg[1])
+                    elif msg[0] == "done":
+                        _k, ok, text = msg
+                        if ok:
+                            bar.set(1.0, OK)
+                            status.configure(text="Ready", fg=OK)
+                            on_ok(text)
+                            m.after(700, close)
+                        else:
+                            status.configure(text=text, fg=BAD)
+                            btn.set_text("Close")
+                        return
+            except queue.Empty:
+                pass
+            except tk.TclError:
+                return
+            m.after(100, poll)
+
+        m.present()
+        m.after(100, poll)
+        threading.Thread(target=worker, args=(qq, cancel), daemon=True).start()
+
+    # ---- back up
+    BACKUP_SETS = [
+        ("cam", "Camera photos and videos", ["/sdcard/DCIM"], False),
+        ("pics", "Pictures and screenshots", ["/sdcard/Pictures"], False),
+        ("wa", "WhatsApp media", ["/sdcard/Android/media/com.whatsapp/WhatsApp", "/sdcard/WhatsApp"], True),
+        ("dl", "Downloads", ["/sdcard/Download"], False),
+        ("docs", "Documents", ["/sdcard/Documents"], False),
+        ("music", "Music and recordings", ["/sdcard/Music", "/sdcard/Recordings"], False),
+    ]
+
+    def open_backup(self):
+        import datetime
+        if self.sending:
+            self.alert("Transfer running", "Wait for the current transfer to finish, then start the backup.", "info")
+            return
+        m = Modal(self, "Back up phone", 500)
+        self._head(m, "Back up phone", "Choose what to copy. Folders the phone does not have are skipped.")
+        vars_ = {}
+        saved = self._prefs.get("backup_sets") or {}
+        for key, label, paths, _first in self.BACKUP_SETS:
+            vars_[key] = tk.BooleanVar(value=saved.get(key, key in ("cam", "pics", "wa")))
+            CheckRow(m.body, label, paths[0], vars_[key]).pack(fill="x")
+        tk.Label(m.body, text="Save to", font=font(9), bg=BG, fg=MUTED, anchor="w").pack(fill="x", pady=(px(14), px(4)))
+        dest = tk.StringVar(value=self._prefs.get("backup_dir") or
+                            os.path.join(os.path.expanduser("~"), "Documents", "Phone backup"))
+        row = tk.Frame(m.body, bg=BG)
+        row.pack(fill="x")
+        Field(row, textvariable=dest, mono=True).pack(side="left", fill="x", expand=True)
+
+        def pick():
+            p = filedialog.askdirectory(title="Choose where to keep backups", initialdir=dest.get() or None)
+            if p:
+                dest.set(os.path.normpath(p))
+
+        RButton(row, "Browse", pick, "quiet", height=40, pad=14).pack(side="left", padx=(px(8), 0))
+        msg = tk.Label(m.body, text="A dated folder is created inside, so backups never overwrite each other.",
+                       font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left", wraplength=px(440))
+        msg.pack(fill="x", pady=(px(8), px(16)))
+        bar = tk.Frame(m.body, bg=BG)
+        bar.pack(fill="x")
+        go_btn = RButton(bar, "Start backup", None, "primary", height=40, pad=24, weight="bold")
+        go_btn.pack(side="right")
+        RButton(bar, "Cancel", m.destroy, "ghost", height=40, pad=20).pack(side="right", padx=(0, px(8)))
+
+        def found(res, err):
+            go_btn.set_enabled(True)
+            if err or not res:
+                msg.configure(text=f"Nothing to back up: {err or 'none of those folders exist on the phone'}.",
+                              fg=BAD)
+                return
+            self._prefs["backup_sets"] = {k: v.get() for k, v in vars_.items()}
+            self._prefs["backup_dir"] = dest.get().strip()
+            save_prefs(self._prefs)
+            target = os.path.join(dest.get().strip(), datetime.date.today().isoformat())
+            m.destroy()
+            self.begin_backup(res, target)
+
+        def start():
+            serial = self.selected_serial()
+            if not serial:
+                msg.configure(text="Connect a phone first.", fg=BAD)
+                return
+            chosen = [(k, p, first) for k, _l, p, first in self.BACKUP_SETS if vars_[k].get()]
+            if not chosen:
+                msg.configure(text="Pick at least one thing to back up.", fg=BAD)
+                return
+            if not dest.get().strip():
+                msg.configure(text="Choose where to save the backup.", fg=BAD)
+                return
+            go_btn.set_enabled(False)
+            msg.configure(text="Looking for folders on the phone…", fg=MUTED)
+
+            def find():
+                out = []
+                for _k, paths, first in chosen:
+                    hit = [p for p in paths if "y" in self._adb_shell(serial, f"test -d {shlex.quote(p)} && echo y")]
+                    out += hit[:1] if first else hit
+                return out
+
+            self._bg(find, found)
+
+        go_btn.command = start
+        m.present()
+
+    def begin_backup(self, paths, target):
+        self.save_var.set(target)
+        self.set_direction("pull")
+
+        def go():
+            if self.sending:
+                return
+            self.sel = list(paths)
+            self._update_count()
+            self._start_pull()
+
+        self.after(900, go)
+
+    # ---- apps
+    def open_apps(self):
+        serial = self.selected_serial()
+        if not serial:
+            self.alert("No phone selected", "Connect a phone first, then open Apps again.", "info")
+            return
+        m = Modal(self, "Apps", 520)
+        self._head(m, "Apps", "Apps you installed. System apps are hidden.")
+        q = tk.StringVar()
+        tk.Label(m.body, text="Search", font=font(9), bg=BG, fg=MUTED, anchor="w").pack(fill="x", pady=(0, px(4)))
+        Field(m.body, textvariable=q).pack(fill="x")
+        fr, lb = self._listbox(m.body, height=12)
+        fr.pack(fill="x", pady=(px(10), px(8)))
+        info = tk.Label(m.body, text="Loading…", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
+                        wraplength=px(460))
+        info.pack(fill="x", pady=(0, px(14)))
+        bar = tk.Frame(m.body, bg=BG)
+        bar.pack(fill="x")
+        RButton(bar, "Close", m.destroy, "ghost", height=40, pad=20).pack(side="right")
+        un_btn = RButton(bar, "Uninstall", None, "danger",
+                         height=40, pad=20)
+        un_btn.pack(side="right", padx=(0, px(8)))
+        apk_btn = RButton(bar, "Save APK", None, "quiet", height=40, pad=20)
+        apk_btn.pack(side="right", padx=(0, px(8)))
+        pk = {"all": [], "shown": []}
+
+        def refill(*_):
+            needle = q.get().strip().lower()
+            pk["shown"] = [p for p in pk["all"] if needle in p.lower()]
+            lb.delete(0, "end")
+            for p in pk["shown"]:
+                lb.insert("end", p)
+            info.configure(text=f"{len(pk['shown'])} of {len(pk['all'])} apps", fg=MUTED)
+
+        q.trace_add("write", refill)
+
+        def loaded(res, err):
+            if err:
+                info.configure(text=f"Could not read apps: {err}", fg=BAD)
+                return
+            pk["all"] = res or []
+            refill()
+
+        def load():
+            out = self._adb_shell(serial, "pm list packages -3")
+            return sorted(l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:"))
+
+        self._bg(load, loaded)
+
+        def picked():
+            return [pk["shown"][i] for i in lb.curselection()]
+
+        def busy(on):
+            un_btn.set_enabled(not on)
+            apk_btn.set_enabled(not on)
+
+        def uninstall():
+            names = picked()
+            if not names:
+                info.configure(text="Select one or more apps first.", fg=BAD)
+                return
+            what = names[0] if len(names) == 1 else f"{len(names)} apps"
+            if not self.confirm("Uninstall?", f"Remove {what} from the phone? Their data is deleted too.", "Uninstall"):
+                return
+            busy(True)
+            info.configure(text="Uninstalling…", fg=MUTED)
+
+            def work():
+                done, bad = [], []
+                for n in names:
+                    r = subprocess.run([self.adb(), "-s", serial, "uninstall", n], capture_output=True, text=True,
+                                       timeout=60, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+                    (done if "Success" in r.stdout else bad).append(n)
+                return done, bad
+
+            def fin(res, err):
+                busy(False)
+                if err:
+                    info.configure(text=f"Failed: {err}", fg=BAD)
+                    return
+                done, bad = res
+                pk["all"] = [p for p in pk["all"] if p not in done]
+                refill()
+                msg_ = f"Uninstalled {len(done)}" + (f", {len(bad)} could not be removed" if bad else "")
+                info.configure(text=msg_, fg=BAD if bad else OK)
+                self.log_write(msg_ + " (apps)")
+
+            self._bg(work, fin)
+
+        def save_apk():
+            names = picked()
+            if not names:
+                info.configure(text="Select one or more apps first.", fg=BAD)
+                return
+            base = filedialog.askdirectory(title="Save APK files to")
+            if not base:
+                return
+            busy(True)
+            info.configure(text="Saving…", fg=MUTED)
+
+            def work():
+                count = 0
+                for n in names:
+                    out = self._adb_shell(serial, f"pm path {shlex.quote(n)}")
+                    paths = [l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:")]
+                    folder = os.path.join(base, n)
+                    os.makedirs(folder, exist_ok=True)
+                    for rp in paths:
+                        subprocess.run([self.adb(), "-s", serial, "pull", rp, folder], capture_output=True,
+                                       timeout=300, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+                        count += 1
+                return count, base
+
+            def fin(res, err):
+                busy(False)
+                if err:
+                    info.configure(text=f"Failed: {err}", fg=BAD)
+                else:
+                    info.configure(text=f"Saved {res[0]} file(s) to {res[1]}", fg=OK)
+
+            self._bg(work, fin)
+
+        un_btn.command = uninstall
+        apk_btn.command = save_apk
+        m.present()
+
+    # ---- mirror
+    def mirror_screen(self, show):
+        serial = self.selected_serial()
+        exe = find_scrcpy()
+        if exe:
+            self._launch_scrcpy(exe, serial, show)
+            return
+        self.run_download("Downloading scrcpy", "Screen mirroring tool", self._scrcpy_worker,
+                          lambda p: self._launch_scrcpy(p, serial, show))
+
+    def _launch_scrcpy(self, exe, serial, show):
+        env = dict(ADB_ENV)
+        try:
+            env["ADB"] = self.adb()
+            subprocess.Popen([exe, "-s", serial, "--window-title", "Phone screen"], env=env,
+                             cwd=os.path.dirname(exe), creationflags=CREATE_NO_WINDOW)
+        except (OSError, FileNotFoundError) as e:
+            show(f"Could not start scrcpy: {e}", BAD)
+            return
+        show("Mirroring started. Close the phone window to stop.", OK)
+        self.log_write("Screen mirroring started")
+
+    def _scrcpy_worker(self, qq, cancel):
+        import urllib.request
+        tmp = None
+        try:
+            url = os.environ.get("ADB_SCRCPY_URL")
+            if not url:
+                if sys.platform != "win32":
+                    raise RuntimeError("Install scrcpy and add it to PATH. The built-in download is for Windows.")
+                req = urllib.request.Request("https://api.github.com/repos/Genymobile/scrcpy/releases/latest",
+                                             headers={"User-Agent": "ADBFileTransfer"})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    rel = json.load(r)
+                for a in rel.get("assets", []):
+                    if re.match(r"scrcpy-win64-v[\\d.]+\\.zip$", a["name"]):
+                        url = a["browser_download_url"]
+                        break
+                if not url:
+                    raise RuntimeError("no Windows build found in the latest scrcpy release")
+            req = urllib.request.Request(url, headers={"User-Agent": "ADBFileTransfer"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                total = int(r.headers.get("Content-Length") or 0)
+                f = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
+                tmp = f.name
+                got = 0
+                with f:
+                    while True:
+                        if cancel.is_set():
+                            return
+                        chunk = r.read(64 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        got += len(chunk)
+                        qq.put(("prog", got, total))
+            qq.put(("status", "Unpacking…"))
+            dest = os.path.join(managed_dir(), "scrcpy")
+            shutil.rmtree(dest, ignore_errors=True)
+            os.makedirs(dest, exist_ok=True)
+            with zipfile.ZipFile(tmp) as z:
+                z.extractall(dest)
+            exe = find_scrcpy()
+            if not exe:
+                raise RuntimeError("scrcpy was not found inside the download")
+            if sys.platform != "win32":
+                os.chmod(exe, 0o755)
+            qq.put(("done", True, exe))
+        except Exception as e:  # noqa: BLE001
+            qq.put(("done", False, f"Download failed: {e}"))
+        finally:
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+
+    # ---- ftp client
+    @staticmethod
+    def _ftp_list(ftp, path):
+        """[(name, is_dir, size)] for a remote folder, using MLSD when the server has it."""
+        import ftplib
+        out = []
+        try:
+            for name, facts in ftp.mlsd(path, facts=["type", "size"]):
+                t = facts.get("type", "")
+                if t in ("file", "dir"):
+                    out.append((name, t == "dir", int(facts.get("size") or 0)))
+        except (ftplib.error_perm, AttributeError):
+            lines = []
+            ftp.cwd(path)
+            ftp.retrlines("LIST", lines.append)
+            for ln in lines:
+                mt = re.match(r"^([\\-dl])[rwxsStT\\-]{9}\\S*\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+\\S+\\s+\\S+\\s+\\S+\\s+(.+)$", ln)
+                if mt:
+                    name = mt.group(3).split(" -> ")[0]
+                    out.append((name, mt.group(1) != "-", int(mt.group(2))))
+        safe = [e for e in out if e[0] not in (".", "..") and "/" not in e[0] and "\\\\" not in e[0]]
+        return sorted(safe, key=lambda e: (not e[1], e[0].lower()))
+
+    def _ftp_get(self, ftp, rpath, is_dir, local_dir, prog):
+        name = posixpath.basename(rpath.rstrip("/"))
+        if is_dir:
+            dest = os.path.join(local_dir, name)
+            os.makedirs(dest, exist_ok=True)
+            for n, d, _s in self._ftp_list(ftp, rpath):
+                self._ftp_get(ftp, posixpath.join(rpath, n), d, dest, prog)
+        else:
+            prog["name"] = name
+            with open(os.path.join(local_dir, name), "wb") as f:
+                def cb(chunk):
+                    f.write(chunk)
+                    prog["bytes"] += len(chunk)
+                ftp.retrbinary("RETR " + rpath, cb, 64 * 1024)
+            prog["files"] += 1
+
+    def open_ftp_client(self):
+        import ftplib
+        m = Modal(self, "Phone over FTP", 560)
+        self._head(m, "Phone over FTP", "Start an FTP server app on the phone, then enter the address it shows. "
+                   "Phone and PC must be on the same Wi-Fi.")
+        saved = self._prefs.get("ftp") or {}
+        v_host = tk.StringVar(value=saved.get("host", ""))
+        v_port = tk.StringVar(value=saved.get("port", "2121"))
+        v_user = tk.StringVar(value=saved.get("user", ""))
+        v_pass = tk.StringVar()
+        grid = tk.Frame(m.body, bg=BG)
+        grid.pack(fill="x")
+        grid.columnconfigure(0, weight=3)
+        grid.columnconfigure(1, weight=1)
+
+        def labelled(r, c, text, var, secret=False, span=1):
+            f = tk.Frame(grid, bg=BG)
+            f.grid(row=r, column=c, sticky="ew", padx=(0 if c == 0 else px(8), 0), pady=(0, px(8)), columnspan=span)
+            tk.Label(f, text=text, font=font(9), bg=BG, fg=MUTED, anchor="w").pack(fill="x", pady=(0, px(4)))
+            fld = Field(f, textvariable=var, mono=True)
+            fld.pack(fill="x")
+            if secret:
+                fld.entry.configure(show="•")
+            return fld
+
+        labelled(0, 0, "Address", v_host)
+        labelled(0, 1, "Port", v_port)
+        labelled(1, 0, "User (blank for anonymous)", v_user)
+        labelled(1, 1, "Password", v_pass, secret=True)
+        top = tk.Frame(m.body, bg=BG)
+        top.pack(fill="x", pady=(px(4), px(8)))
+        path_lbl = tk.Label(top, text="Not connected", font=font(10, mono=True), bg=BG, fg=MUTED, anchor="w")
+        path_lbl.pack(side="left", fill="x", expand=True)
+        conn_btn = RButton(top, "Connect", None, "primary", height=36, pad=18, weight="bold")
+        conn_btn.pack(side="right")
+        up_btn = RButton(top, "Up", None, "quiet", height=36, pad=14)
+        up_btn.pack(side="right", padx=(0, px(8)))
+        fr, lb = self._listbox(m.body, height=11)
+        fr.pack(fill="x")
+        info = tk.Label(m.body, text="", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left", wraplength=px(500))
+        info.pack(fill="x", pady=(px(8), px(12)))
+        bar = tk.Frame(m.body, bg=BG)
+        bar.pack(fill="x")
+        RButton(bar, "Close", m.destroy, "ghost", height=40, pad=20).pack(side="right")
+        dl_btn = RButton(bar, "Download", None, "quiet", height=40, pad=20)
+        dl_btn.pack(side="right", padx=(0, px(8)))
+        ul_btn = RButton(bar, "Upload files", None, "quiet", height=40, pad=20)
+        ul_btn.pack(side="right", padx=(0, px(8)))
+
+        st = {"ftp": None, "path": "/", "rows": [], "busy": False}
+
+        def set_busy(on):
+            st["busy"] = on
+            for bt in (dl_btn, ul_btn, up_btn, conn_btn):
+                bt.set_enabled(not on)
+
+        def close_conn():
+            f, st["ftp"] = st["ftp"], None
+            if f is not None:
+                try:
+                    f.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        m.bind("<Destroy>", lambda e: close_conn() if e.widget is m else None)
+
+        def show_list(res, err, note=None):
+            set_busy(False)
+            if err:
+                info.configure(text=f"Failed: {err}", fg=BAD)
+                return
+            st["path"], rows = res
+            st["rows"] = rows
+            lb.delete(0, "end")
+            for n, d, s in rows:
+                lb.insert("end", n + "/" if d else f"{n}    {human_size(s)}")
+            path_lbl.configure(text=ellipsize(st["path"], font(10, mono=True), px(300), keep="end"), fg=TEXT)
+            if note:
+                info.configure(text=note, fg=OK)
+            else:
+                info.configure(text=f"{len(rows)} items" if rows else "This folder is empty", fg=MUTED)
+
+        def list_dir(path, note=None):
+            ftp = st["ftp"]
+            if ftp is None:
+                return
+            set_busy(True)
+
+            def work():
+                rows = self._ftp_list(ftp, path)
+                try:
+                    here = ftp.pwd() if not path.startswith("/") else path
+                except ftplib.all_errors:
+                    here = path
+                return here, rows
+
+            self._bg(work, lambda r, e: show_list(r, e, note))
+
+        def connected(res, err):
+            if err:
+                set_busy(False)
+                info.configure(text=f"Could not connect: {err}", fg=BAD)
+                return
+            st["ftp"] = res
+            conn_btn.set_text("Reconnect")
+            self._prefs["ftp"] = {"host": v_host.get().strip(), "port": v_port.get().strip(),
+                                  "user": v_user.get().strip()}
+            save_prefs(self._prefs)
+            list_dir("/")
+
+        def connect():
+            host = v_host.get().strip()
+            if not host:
+                info.configure(text="Enter the address shown by the FTP app on the phone.", fg=BAD)
+                return
+            try:
+                port = int(v_port.get().strip() or "21")
+            except ValueError:
+                info.configure(text="Port must be a number.", fg=BAD)
+                return
+            close_conn()
+            set_busy(True)
+            info.configure(text="Connecting…", fg=MUTED)
+
+            def work():
+                f = ftplib.FTP()
+                f.connect(host, port, timeout=12)
+                f.login(v_user.get().strip() or "anonymous", v_pass.get())
+                f.encoding = "utf-8"
+                return f
+
+            self._bg(work, connected)
+
+        def go_up():
+            if st["ftp"] and st["path"] != "/":
+                list_dir(posixpath.dirname(st["path"].rstrip("/")) or "/")
+
+        def opened(_e=None):
+            sel = lb.curselection()
+            if st["busy"] or not sel:
+                return
+            n, d, _s = st["rows"][sel[0]]
+            if d:
+                list_dir(posixpath.join(st["path"], n))
+
+        lb.bind("<Double-Button-1>", opened)
+
+        def track(prog, fin_text):
+            def tick():
+                if not st["busy"]:
+                    return
+                info.configure(text=fin_text(prog), fg=MUTED)
+                m.after(250, tick)
+            tick()
+
+        def download():
+            sel = [st["rows"][i] for i in lb.curselection()]
+            if not st["ftp"] or not sel:
+                info.configure(text="Select files or folders to download first.", fg=BAD)
+                return
+            base = filedialog.askdirectory(title="Save to")
+            if not base:
+                return
+            prog = {"bytes": 0, "files": 0, "name": ""}
+            set_busy(True)
+            track(prog, lambda p: f"Downloading {p['name']}   {human_size(p['bytes'])}")
+
+            def work():
+                for n, d, _s in sel:
+                    self._ftp_get(st["ftp"], posixpath.join(st["path"], n), d, base, prog)
+                return prog["files"], base
+
+            def fin(res, err):
+                set_busy(False)
+                if err:
+                    info.configure(text=f"Download failed: {err}", fg=BAD)
+                else:
+                    info.configure(text=f"Saved {res[0]} file(s) to {res[1]}", fg=OK)
+                    self.log_write(f"FTP download: {res[0]} file(s) to {res[1]}")
+
+            self._bg(work, fin)
+
+        def upload():
+            if not st["ftp"]:
+                info.configure(text="Connect first.", fg=BAD)
+                return
+            files = filedialog.askopenfilenames(title="Choose files to upload")
+            if not files:
+                return
+            prog = {"bytes": 0, "name": ""}
+            set_busy(True)
+            track(prog, lambda p: f"Uploading {p['name']}   {human_size(p['bytes'])}")
+
+            def work():
+                ftp = st["ftp"]
+                ftp.cwd(st["path"])
+                for fp in files:
+                    prog["name"] = os.path.basename(fp)
+                    with open(fp, "rb") as f:
+                        ftp.storbinary("STOR " + prog["name"], f, 64 * 1024,
+                                       callback=lambda blk: prog.__setitem__("bytes", prog["bytes"] + len(blk)))
+                return len(files)
+
+            def fin(res, err):
+                if err:
+                    set_busy(False)
+                    info.configure(text=f"Upload failed: {err}", fg=BAD)
+                    return
+                self.log_write(f"FTP upload: {res} file(s)")
+                list_dir(st["path"], f"Uploaded {res} file(s)")
+
+            self._bg(work, fin)
+
+        conn_btn.command = connect
+        up_btn.command = go_up
+        dl_btn.command = download
+        ul_btn.command = upload
+        m.api = dict(connect=connect, download=download, upload=upload, st=st, lb=lb, info=info,
+                     host=v_host, port=v_port, opened=opened, go_up=go_up)
+        m.present()
 
     def start_ftp(self, folder):
         user = "phone"

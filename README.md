@@ -4,7 +4,14 @@
 
 A small Windows app for moving files between your PC and an Android phone over USB or Wi-Fi, using `adb`.
 
-**Tools.** The Tools button at the bottom opens three helpers: share a PC folder over Wi-Fi with a built-in FTP server (the phone connects with the address, user and password shown), take a phone screenshot saved to Pictures\ADB Screenshots, and show phone info (model, Android version, battery, storage). Windows may ask to allow the FTP server through the firewall the first time.
+**Tools.** The Tools button at the bottom opens:
+
+- **Back up phone**: one click copies Camera, Pictures, WhatsApp, Downloads, Documents and Music to a dated folder on the PC.
+- **Apps**: list the apps you installed, search them, uninstall them or save their APK files.
+- **Mirror screen**: show and control the phone on the PC. Uses scrcpy, downloaded the first time.
+- **Phone files over FTP**: browse a phone that runs an FTP server app and download or upload files without a cable.
+- **Share a PC folder over Wi-Fi**: a built-in FTP server, so the phone can fetch from or drop files into a PC folder. Windows may ask to allow it through the firewall.
+- **Screenshot** (saved to Pictures\ADB Screenshots) and **Phone info** (model, Android version, battery, storage).
 
 **Updates.** The installed app checks GitHub for a newer build when it starts. If there is one, it offers **Update now**, downloads the new installer, closes, updates and opens again. The portable .exe only offers to open the download page.
 
