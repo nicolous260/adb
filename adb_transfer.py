@@ -39,6 +39,11 @@ try:  # optional: only needed for the QR pairing window
 except ImportError:  # pragma: no cover
     qrcode = None
 
+try:  # optional: photo thumbnails in the file lists
+    from PIL import Image, ImageDraw, ImageOps
+except Exception:  # pragma: no cover
+    Image = ImageDraw = ImageOps = None
+
 try:  # optional: the Wi-Fi (FTP) share in Tools
     from pyftpdlib.authorizers import DummyAuthorizer
     from pyftpdlib.handlers import FTPHandler
@@ -448,6 +453,28 @@ def save_prefs(prefs):
         pass
 
 
+IMG_EXT = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif")
+
+
+def make_thumb(path, size):
+    """Rounded square PNG (base64) for a photo, or raise."""
+    import base64
+    import io
+    im = Image.open(path)
+    try:
+        im.draft("RGB", (size * 2, size * 2))
+    except Exception:  # noqa: BLE001
+        pass
+    im = ImageOps.exif_transpose(im).convert("RGBA")
+    im = ImageOps.fit(im, (size, size))
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size - 1, size - 1), radius=px(10), fill=255)
+    im.putalpha(mask)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
 def badge_for(path, is_dir):
     if is_dir:
         return BADGES["folder"], ""
@@ -791,6 +818,7 @@ class Row(tk.Canvas):
         self.path = path
         self.on_remove, self.on_toggle, self.on_open = on_remove, on_toggle, on_open
         self.remote = remote
+        self.thumb = None
         if remote:
             self.is_dir = bool(is_dir)
             self.name = posixpath.basename(path.rstrip("/")) or path
@@ -852,6 +880,10 @@ class Row(tk.Canvas):
         self.state = state
         self.redraw()
 
+    def set_thumb(self, img):
+        self.thumb = img
+        self.redraw()
+
     def redraw(self):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
@@ -877,7 +909,9 @@ class Row(tk.Canvas):
         bx, by = px(12) + lead, (h - bs) // 2
         (tint, fg), label = badge_for(self.path, self.is_dir)
         rrect(self, bx, by, bx + bs, by + bs, px(10), fill=tint, outline="")
-        if self.is_dir:
+        if self.thumb is not None and not self.is_dir:
+            self.create_image(bx + bs / 2, by + bs / 2, image=self.thumb)
+        elif self.is_dir:
             x0, x1, y0, y1 = bx + px(9), bx + bs - px(9), by + px(11), by + bs - px(10)
             self.create_polygon(x0, y1, x0, y0, x0 + (x1 - x0) * 0.42, y0, x0 + (x1 - x0) * 0.56, y0 + px(4),
                                 x1, y0 + px(4), x1, y1, fill="", outline=fg, width=2, joinstyle="round")
@@ -1248,6 +1282,7 @@ class App(tk.Tk):
         style_titlebar(self)
         self.after(50, self._drain_queue)
         self.after(300, self.refresh_devices)
+        self._thumbs = {}
         self._watching, self._wserials, self._offered, self._last_auto = False, set(), set(), 0.0
         self.after(3500, self._watch_tick)
         self._ipc_start()
@@ -1682,6 +1717,66 @@ class App(tk.Tk):
             if self.mode != "push":
                 self.set_direction("push")
             self.after(250, lambda: self._add_paths(paths))
+
+    def _start_thumbs(self, gen, paths):
+        if Image is None or not paths:
+            return
+        todo = []
+        for p in paths:
+            img = self._thumbs.get((False, p))
+            row = self.phonelist.rows.get(p)
+            if img is not None and row is not None:
+                row.set_thumb(img)
+            elif img is None:
+                todo.append(p)
+        todo = todo[:60]
+        serial = self.selected_serial()
+        if not todo or not serial:
+            return
+        try:
+            adb = self.adb()
+        except FileNotFoundError:
+            return
+        threading.Thread(target=self._thumb_worker, args=(adb, serial, gen, todo), daemon=True).start()
+
+    def _thumb_worker(self, adb, serial, gen, todo):
+        tmpdir = tempfile.mkdtemp(prefix="adbthumb_")
+        try:
+            for p in todo:
+                if gen != self._browse_gen:
+                    break
+                local = os.path.join(tmpdir, "t" + os.path.splitext(p)[1])
+                try:
+                    r = subprocess.run([adb, "-s", serial, "pull", p, local], capture_output=True, timeout=60,
+                                       env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+                    if r.returncode == 0 and os.path.isfile(local):
+                        self.q.put(("thumb", gen, p, make_thumb(local, px(40))))
+                except Exception:  # noqa: BLE001
+                    pass
+                finally:
+                    try:
+                        os.remove(local)
+                    except OSError:
+                        pass
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def _local_thumbs(self, paths):
+        if Image is None:
+            return
+        todo = [p for p in paths if p.lower().endswith(IMG_EXT) and os.path.isfile(p)
+                and os.path.getsize(p) < 30_000_000][:60]
+        if not todo:
+            return
+
+        def work():
+            for p in todo:
+                try:
+                    self.q.put(("thumb", None, p, make_thumb(p, px(40))))
+                except Exception:  # noqa: BLE001
+                    pass
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _watch_tick(self):
         """Every few seconds: notice phones coming and going, and reconnect known Wi-Fi phones."""
@@ -3676,6 +3771,7 @@ class App(tk.Tk):
                 fresh.append(p)
         if not fresh:
             return
+        self._local_thumbs(fresh)
         self._show_stage()
         self.filelist.reset_states()
         self.route.set_mode("ready" if self.selected_serial() else "idle",
@@ -4550,6 +4646,8 @@ class App(tk.Tk):
                             self.phonelist.add(p, remote=True, is_dir=e["dir"], meta=e["meta"],
                                                size_text="" if e["dir"] else human_size(e["size"]),
                                                on_toggle=self._toggle_remote, on_open=self._open_remote)
+                        self._start_thumbs(gen, [path + e["name"] for e in entries if not e["dir"]
+                                                 and e["name"].lower().endswith(IMG_EXT) and e["size"] < 15_000_000])
                         if entries:
                             self._browse_message("")
                         elif err:
@@ -4557,6 +4655,18 @@ class App(tk.Tk):
                         else:
                             self._browse_message("This folder is empty")
                         self._update_count()
+                elif kind == "thumb":
+                    _k, gen, path, b64 = msg
+                    lst = self.phonelist if gen is not None else self.filelist
+                    row = lst.rows.get(path)
+                    if row is not None and (gen is None or gen == self._browse_gen):
+                        try:
+                            img = tk.PhotoImage(data=b64)
+                        except tk.TclError:
+                            img = None
+                        if img is not None:
+                            self._thumbs[(gen is None, path)] = img
+                            row.set_thumb(img)
                 elif kind == "index":
                     self._index = (msg[1], msg[2])
                 elif kind == "total":

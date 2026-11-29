@@ -4,6 +4,16 @@
 
 A small Windows app for moving files between your PC and an Android phone over USB or Wi-Fi, using `adb`.
 
+**Smarter transfers.**
+
+- Files already on the phone (same size and date) are skipped, so sending the same folder again is quick.
+- Before a big transfer the app warns if the phone is nearly full or the battery is low.
+- Backups are incremental: each phone has its own folder and only new files are copied. When a phone connects, the app offers to back it up (you can turn this off in the Back up window).
+- Phones you paired over Wi-Fi reconnect on their own when they are on the same network.
+- Photos show a thumbnail in the file lists.
+- The installer can add **Send to phone** to the Explorer right-click menu and the Send to menu. Several files at once land in one window.
+- Tools also has **Send text or link**, **Notifications** (phone notifications on the PC) and **History** (open the saved folder or send the same files again).
+
 **Tools.** The Tools button at the bottom opens:
 
 - **Back up phone**: one click copies Camera, Pictures, WhatsApp, Downloads, Documents and Music to a dated folder on the PC.
