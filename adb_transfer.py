@@ -374,6 +374,31 @@ def managed_dir():
     return os.path.join(base or os.path.expanduser("~"), "ADBFileTransfer")
 
 
+def ssl_context():
+    """TLS settings that work from the packaged exe: Windows' own certificates plus the bundled Mozilla set."""
+    import ssl
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+        ctx.load_verify_locations(certifi.where())
+    except Exception:  # noqa: BLE001
+        pass
+    return ctx
+
+
+def open_url(req, timeout=30):
+    import urllib.request
+    return urllib.request.urlopen(req, timeout=timeout, context=ssl_context())
+
+
+def net_error_text(e):
+    text = str(e)
+    if "CERTIFICATE_VERIFY_FAILED" in text or "SSL" in text:
+        return (text + "\nThe secure connection was rejected. Check that this PC's date and time are right, "
+                "and that an antivirus or VPN is not inspecting HTTPS.")
+    return text
+
+
 def is_installed():
     """True when running from a copy that the Setup program installed (it leaves unins000.exe)."""
     if sys.platform != "win32" or not getattr(sys, "frozen", False):
@@ -1875,7 +1900,7 @@ class App(tk.Tk):
         try:
             req = urllib.request.Request(UPDATE_API, headers={"User-Agent": "ADBFileTransfer",
                                                               "Accept": "application/vnd.github+json"})
-            with urllib.request.urlopen(req, timeout=15) as r:
+            with open_url(req, timeout=15) as r:
                 rel = json.load(r)
             m = re.search(r"#(\d+)", rel.get("name") or "")
             build = int(m.group(1)) if m else 0
@@ -1987,7 +2012,7 @@ class App(tk.Tk):
             tmp = os.path.join(tempfile.mkdtemp(prefix="adbupdate_"), "ADBFileTransfer-Setup.exe")
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "ADBFileTransfer"})
-                with urllib.request.urlopen(req, timeout=30) as r, open(tmp, "wb") as f:
+                with open_url(req, timeout=30) as r, open(tmp, "wb") as f:
                     total = int(r.headers.get("Content-Length") or 0)
                     got = 0
                     while True:
@@ -2889,7 +2914,7 @@ class App(tk.Tk):
                     raise RuntimeError("Install scrcpy and add it to PATH. The built-in download is for Windows.")
                 req = urllib.request.Request("https://api.github.com/repos/Genymobile/scrcpy/releases/latest",
                                              headers={"User-Agent": "ADBFileTransfer"})
-                with urllib.request.urlopen(req, timeout=20) as r:
+                with open_url(req, timeout=20) as r:
                     rel = json.load(r)
                 for a in rel.get("assets", []):
                     if a["name"].startswith("scrcpy-win64-") and a["name"].endswith(".zip"):
@@ -2898,7 +2923,7 @@ class App(tk.Tk):
                 if not url:
                     raise RuntimeError("no Windows build found in the latest scrcpy release")
             req = urllib.request.Request(url, headers={"User-Agent": "ADBFileTransfer"})
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with open_url(req, timeout=30) as r:
                 total = int(r.headers.get("Content-Length") or 0)
                 f = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
                 tmp = f.name
@@ -2926,7 +2951,7 @@ class App(tk.Tk):
                 os.chmod(exe, 0o755)
             qq.put(("done", True, exe))
         except Exception as e:  # noqa: BLE001
-            qq.put(("done", False, f"Download failed: {e}"))
+            qq.put(("done", False, f"Download failed: {net_error_text(e)}"))
         finally:
             if tmp:
                 try:
@@ -3357,7 +3382,7 @@ class App(tk.Tk):
         tmp = None
         try:
             req = urllib.request.Request(ADB_URL, headers={"User-Agent": "ADBFileTransfer"})
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with open_url(req, timeout=30) as r:
                 total = int(r.headers.get("Content-Length") or 0)
                 f = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
                 tmp = f.name
@@ -3389,7 +3414,7 @@ class App(tk.Tk):
                         os.chmod(p, 0o755)
             qq.put(("done", True, exe))
         except Exception as e:  # noqa: BLE001
-            qq.put(("done", False, f"Download failed: {e}"))
+            qq.put(("done", False, f"Download failed: {net_error_text(e)}"))
         finally:
             if tmp:
                 try:

@@ -2,3 +2,4 @@ qrcode
 windnd; sys_platform == "win32"
 pyftpdlib
 pillow
+certifi
