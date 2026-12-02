@@ -2129,12 +2129,7 @@ class App(tk.Tk):
         tile("Back up phone", "Copy new photos, WhatsApp and downloads to this PC.", go(self.open_backup))
         tile("Apps", "See installed apps. Uninstall them or save their APK files.", go(self.open_apps))
 
-        def mirror():
-            if need_phone():
-                show("")
-                self.mirror_screen(show)
-
-        tile("Mirror screen", "Show and control the phone on this PC (scrcpy).", mirror)
+        tile("Mirror screen", "Show and control the phone on this PC (scrcpy).", go(self.open_mirror))
         tile("Phone files over FTP", "Browse a phone running an FTP server app.", go(self.open_ftp_client))
         ftp_t = tile("Share PC folder over Wi-Fi", "Start an FTP server so the phone can fetch files.", lambda: ftp_toggle())
 
@@ -2883,26 +2878,141 @@ class App(tk.Tk):
         m.present()
 
     # ---- mirror
-    def mirror_screen(self, show):
-        serial = self.selected_serial()
-        exe = find_scrcpy()
-        if exe:
-            self._launch_scrcpy(exe, serial, show)
-            return
-        self.run_download("Downloading scrcpy", "Screen mirroring tool", self._scrcpy_worker,
-                          lambda p: self._launch_scrcpy(p, serial, show))
+    MIRROR_QUALITY = {
+        "smooth": ("Smooth", ["-m", "1024", "-b", "4M", "--max-fps", "60"], "720p-class, light on Wi-Fi"),
+        "balanced": ("Balanced", ["-m", "1600", "-b", "8M", "--max-fps", "60"], "good for most phones"),
+        "sharp": ("Sharp", ["-b", "20M", "--max-fps", "60"], "full resolution, best over USB"),
+    }
 
-    def _launch_scrcpy(self, exe, serial, show):
-        env = dict(ADB_ENV)
-        try:
-            env["ADB"] = self.adb()
-            subprocess.Popen([exe, "-s", serial, "--window-title", "Phone screen"], env=env,
-                             cwd=os.path.dirname(exe), creationflags=CREATE_NO_WINDOW)
-        except (OSError, FileNotFoundError) as e:
-            show(f"Could not start scrcpy: {e}", BAD)
+    def open_mirror(self):
+        serial = self.selected_serial()
+        if not serial:
+            self.alert("No phone selected", "Connect a phone first, then open Mirror screen again.", "info")
             return
-        show("Mirroring started. Close the phone window to stop.", OK)
-        self.log_write("Screen mirroring started")
+        m = Modal(self, "Mirror screen", 500)
+        self._head(m, "Mirror screen", "Watch and control the phone from this PC. Click the mirror window to use "
+                   "the mouse and keyboard on the phone.")
+        saved = self._prefs.get("mirror") or {}
+        quality = {"v": saved.get("quality", "balanced")}
+        hint = tk.Label(m.body, text="", font=font(9), bg=BG, fg=MUTED, anchor="w")
+
+        def set_quality(k):
+            quality["v"] = k
+            hint.configure(text=self.MIRROR_QUALITY[k][2])
+
+        seg = Segmented(m.body, [(k, v[0]) for k, v in self.MIRROR_QUALITY.items()], set_quality)
+        seg.pack(anchor="w")
+        seg.set(quality["v"])
+        set_quality(quality["v"])
+        hint.pack(fill="x", pady=(px(6), px(10)))
+        opts = {
+            "screen_off": ("Turn the phone screen off", "Saves battery. The mirror keeps working", False),
+            "awake": ("Keep the phone awake", "Stops the phone from locking while mirrored", True),
+            "top": ("Keep the mirror window on top", "Stays above your other windows", False),
+            "view_only": ("View only", "Watch without sending clicks or keys", False),
+            "audio": ("Play the phone's sound on the PC", "Needs Android 11 or newer", True),
+            "record": ("Record to a video file", "Saved in Videos\\ADB Recordings", False),
+        }
+        vars_ = {}
+        for k, (t, d, default) in opts.items():
+            vars_[k] = tk.BooleanVar(value=saved.get(k, default))
+            CheckRow(m.body, t, d, vars_[k]).pack(fill="x")
+        info = tk.Label(m.body, text="Shortcuts in the mirror window: Alt+F full screen, Alt+R rotate, "
+                                     "Alt+O screen off, Alt+H home, Alt+B back.",
+                        font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left", wraplength=px(440))
+        info.pack(fill="x", pady=(px(12), px(14)))
+        bar = tk.Frame(m.body, bg=BG)
+        bar.pack(fill="x")
+        RButton(bar, "Close", m.destroy, "ghost", height=40, pad=20).pack(side="right")
+        go_btn = RButton(bar, "Start mirror", None, "primary", height=40, pad=24, weight="bold")
+        go_btn.pack(side="right", padx=(0, px(8)))
+        st = {"proc": getattr(self, "_mirror_proc", None), "tail": []}
+
+        def running():
+            pr = st["proc"]
+            return pr is not None and pr.poll() is None
+
+        def sync():
+            go_btn.set_text("Stop mirror" if running() else "Start mirror")
+
+        def watch():
+            try:
+                if not m.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            pr = st["proc"]
+            if pr is not None and pr.poll() is not None:
+                st["proc"] = self._mirror_proc = None
+                sync()
+                if pr.returncode not in (0, None) and st["tail"]:
+                    info.configure(text="Mirror stopped: " + ellipsize(" ".join(st["tail"][-3:]), font(9), px(420)),
+                                   fg=BAD)
+                else:
+                    info.configure(text="Mirror closed.", fg=MUTED)
+            m.after(500, watch)
+
+        def launch(exe):
+            args = [exe, "-s", serial, "--window-title", "Phone screen"] + self.MIRROR_QUALITY[quality["v"]][1]
+            if vars_["screen_off"].get():
+                args.append("--turn-screen-off")
+            if vars_["awake"].get():
+                args.append("--stay-awake")
+            if vars_["top"].get():
+                args.append("--always-on-top")
+            if vars_["view_only"].get():
+                args.append("--no-control")
+            if not vars_["audio"].get():
+                args.append("--no-audio")
+            if vars_["record"].get():
+                import datetime
+                folder = os.path.join(os.path.expanduser("~"), "Videos", "ADB Recordings")
+                os.makedirs(folder, exist_ok=True)
+                args += ["--record", os.path.join(folder, "phone-" + datetime.datetime.now().strftime(
+                    "%Y%m%d-%H%M%S") + ".mkv")]
+            self._prefs["mirror"] = dict({k: v.get() for k, v in vars_.items()}, quality=quality["v"])
+            save_prefs(self._prefs)
+            env = dict(ADB_ENV)
+            try:
+                env["ADB"] = self.adb()
+                pr = subprocess.Popen(args, env=env, cwd=os.path.dirname(exe), stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT, text=True, errors="replace",
+                                      creationflags=CREATE_NO_WINDOW)
+            except (OSError, FileNotFoundError) as e:
+                info.configure(text=f"Could not start scrcpy: {e}", fg=BAD)
+                return
+            st["proc"] = self._mirror_proc = pr
+            st["tail"] = []
+
+            def reader():
+                for line in pr.stdout:
+                    line = line.strip()
+                    if line:
+                        st["tail"].append(line)
+                        del st["tail"][:-20]
+
+            threading.Thread(target=reader, daemon=True).start()
+            info.configure(text="Mirror started. Close its window or press Stop to end it.", fg=OK)
+            self.log_write("Screen mirroring started")
+            sync()
+
+        def go():
+            if running():
+                try:
+                    st["proc"].terminate()
+                except OSError:
+                    pass
+                return
+            exe = find_scrcpy()
+            if exe:
+                launch(exe)
+            else:
+                self.run_download("Downloading scrcpy", "Screen mirroring tool", self._scrcpy_worker, launch)
+
+        go_btn.command = go
+        sync()
+        m.after(500, watch)
+        m.present()
 
     def _scrcpy_worker(self, qq, cancel):
         import urllib.request
