@@ -2898,11 +2898,11 @@ class App(tk.Tk):
 
         def set_quality(k):
             quality["v"] = k
+            seg.set(k)
             hint.configure(text=self.MIRROR_QUALITY[k][2])
 
         seg = Segmented(m.body, [(k, v[0]) for k, v in self.MIRROR_QUALITY.items()], set_quality)
         seg.pack(anchor="w")
-        seg.set(quality["v"])
         set_quality(quality["v"])
         hint.pack(fill="x", pady=(px(6), px(10)))
         opts = {
