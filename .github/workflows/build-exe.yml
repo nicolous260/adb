@@ -61,7 +61,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit latest --repo "${{ github.repository }}" --title "Latest build #${{ github.run_number }}"
+        run: |
+          gh release edit latest --repo "${{ github.repository }}" --title "Latest build #${{ github.run_number }}"
 
       - name: Attach exe to release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
