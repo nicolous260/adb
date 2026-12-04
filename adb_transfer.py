@@ -2752,30 +2752,72 @@ class App(tk.Tk):
             q.put(("done", ok, failed + 1, False, dest))
 
     # ---- apps
+    SYSTEM_BLOCKED = {"android", "com.android.systemui", "com.android.settings", "com.android.phone",
+                      "com.android.shell", "com.android.providers.settings"}
+    SYSTEM_RISKY = ("com.google.android.gms", "com.android.vending", "com.android.launcher3",
+                    "com.android.providers.", "com.android.bluetooth", "com.android.nfc", "com.android.server.",
+                    "com.android.permissioncontroller", "com.google.android.packageinstaller",
+                    "com.android.packageinstaller", "com.android.inputmethod", "com.google.android.inputmethod",
+                    "com.android.wifi", "com.android.networkstack", "com.android.location", "com.google.android.gsf",
+                    "com.android.dialer", "com.google.android.dialer", "com.android.mms", "com.android.contacts")
+
+    def _su(self, serial, cmd, timeout=30):
+        return self._adb_run(serial, "su -c " + shlex.quote(cmd), timeout)
+
+    def _delete_system_files(self, serial, folder):
+        """Root only: erase an app's folder from a system partition. (ok, message)"""
+        top = "/" + folder.strip("/").split("/")[0]
+        if top not in ("/system", "/product", "/vendor", "/system_ext", "/odm"):
+            return False, "not stored on a system partition"
+        for mnt in (top, "/"):
+            self._su(serial, "mount -o rw,remount " + mnt)
+        self._su(serial, "rm -rf " + shlex.quote(folder))
+        _rc, out = self._su(serial, "ls -d " + shlex.quote(folder))
+        if "No such file" in out or not out.strip():
+            return True, "files deleted"
+        return False, "the system partition is read-only on this phone"
+
     def open_apps(self):
         serial = self.selected_serial()
         if not serial:
             self.alert("No phone selected", "Connect a phone first, then open Apps again.", "info")
             return
-        m = Modal(self, "Apps", 520)
-        self._head(m, "Apps", "Apps you installed. System apps are hidden.")
+        m = Modal(self, "Apps", 540)
+        sub = tk.Label(m.body, text="", font=font(10), bg=BG, fg=MUTED, anchor="w", justify="left",
+                       wraplength=px(480))
+        tk.Label(m.body, text="Apps", font=font(14, "bold"), bg=BG, fg=TEXT, anchor="w").pack(fill="x")
+        sub.pack(fill="x", pady=(px(4), px(12)))
+        mode = {"v": "user"}
+        root = {"checked": False, "ok": False}
+        subs = {"user": "Apps you installed.",
+                "system": "Built-in apps. Removing one hides it for your user, which is reversible. "
+                          "With root you can also delete its files.",
+                "removed": "System apps you removed for your user. Restore brings them back."}
+        seg = Segmented(m.body, [("user", "Installed"), ("system", "System"), ("removed", "Removed")],
+                        lambda k: set_mode(k))
+        seg.pack(anchor="w", pady=(0, px(12)))
         q = tk.StringVar()
         tk.Label(m.body, text="Search", font=font(9), bg=BG, fg=MUTED, anchor="w").pack(fill="x", pady=(0, px(4)))
         Field(m.body, textvariable=q).pack(fill="x")
-        fr, lb = self._listbox(m.body, height=12)
+        fr, lb = self._listbox(m.body, height=11)
         fr.pack(fill="x", pady=(px(10), px(8)))
+        rootbox = tk.Frame(m.body, bg=BG)
+        use_root = tk.BooleanVar(value=True)
+        del_files = tk.BooleanVar(value=False)
+        CheckRow(rootbox, "Use root when needed", "Tries su if the normal removal is refused", use_root).pack(fill="x")
+        CheckRow(rootbox, "Also delete the app's files (root, riskier)",
+                 "Frees space. Needs a restart and cannot be undone here", del_files).pack(fill="x")
         info = tk.Label(m.body, text="Loading…", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
-                        wraplength=px(460))
-        info.pack(fill="x", pady=(0, px(14)))
+                        wraplength=px(480))
+        info.pack(fill="x", pady=(px(8), px(14)))
         bar = tk.Frame(m.body, bg=BG)
         bar.pack(fill="x")
         RButton(bar, "Close", m.destroy, "ghost", height=40, pad=20).pack(side="right")
-        un_btn = RButton(bar, "Uninstall", None, "danger",
-                         height=40, pad=20)
+        un_btn = RButton(bar, "Uninstall", None, "danger", height=40, pad=20)
         un_btn.pack(side="right", padx=(0, px(8)))
         apk_btn = RButton(bar, "Save APK", None, "quiet", height=40, pad=20)
         apk_btn.pack(side="right", padx=(0, px(8)))
-        pk = {"all": [], "shown": []}
+        pk = {"all": [], "shown": [], "gen": 0}
 
         def refill(*_):
             needle = q.get().strip().lower()
@@ -2787,58 +2829,178 @@ class App(tk.Tk):
 
         q.trace_add("write", refill)
 
-        def loaded(res, err):
-            if err:
-                info.configure(text=f"Could not read apps: {err}", fg=BAD)
+        def parse(out):
+            return {l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:")}
+
+        def load_list(kind):
+            if kind == "user":
+                return sorted(parse(self._adb_shell(serial, "pm list packages -3")))
+            if kind == "system":
+                return sorted(parse(self._adb_shell(serial, "pm list packages -s")))
+            everything = parse(self._adb_shell(serial, "pm list packages -u"))
+            return sorted(everything - parse(self._adb_shell(serial, "pm list packages")))
+
+        def reload():
+            pk["gen"] += 1
+            gen, kind = pk["gen"], mode["v"]
+            info.configure(text="Loading…", fg=MUTED)
+            lb.delete(0, "end")
+
+            def done(res, err):
+                if gen != pk["gen"]:
+                    return
+                if err:
+                    info.configure(text=f"Could not read apps: {err}", fg=BAD)
+                    return
+                pk["all"] = res or []
+                refill()
+
+            self._bg(lambda: load_list(kind), done)
+
+        def check_root():
+            if root["checked"]:
                 return
-            pk["all"] = res or []
-            refill()
+            root["checked"] = True
 
-        def load():
-            out = self._adb_shell(serial, "pm list packages -3")
-            return sorted(l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:"))
+            def done(res, err):
+                root["ok"] = bool(res and "uid=0" in res)
+                if mode["v"] == "system":
+                    note = ("Root found. Removal can go further." if root["ok"] else
+                            "No root found, so apps are removed for your user only. That works on most phones.")
+                    info.configure(text=note, fg=OK if root["ok"] else MUTED)
 
-        self._bg(load, loaded)
+            self._bg(lambda: self._su(serial, "id", 10)[1], done)
+
+        def set_mode(k):
+            mode["v"] = k
+            seg.set(k)
+            sub.configure(text=subs[k])
+            un_btn.set_text({"user": "Uninstall", "system": "Remove", "removed": "Restore"}[k])
+            apk_btn.set_enabled(k != "removed")
+            if k == "system":
+                rootbox.pack(fill="x", before=info)
+                check_root()
+            else:
+                rootbox.pack_forget()
+            reload()
 
         def picked():
             return [pk["shown"][i] for i in lb.curselection()]
 
         def busy(on):
             un_btn.set_enabled(not on)
-            apk_btn.set_enabled(not on)
+            apk_btn.set_enabled(not on and mode["v"] != "removed")
 
-        def uninstall():
-            names = picked()
-            if not names:
-                info.configure(text="Select one or more apps first.", fg=BAD)
-                return
-            what = names[0] if len(names) == 1 else f"{len(names)} apps"
-            if not self.confirm("Uninstall?", f"Remove {what} from the phone? Their data is deleted too.", "Uninstall"):
-                return
+        def run_batch(names, work, verb, remove_from_list):
             busy(True)
-            info.configure(text="Uninstalling…", fg=MUTED)
-
-            def work():
-                done, bad = [], []
-                for n in names:
-                    r = subprocess.run([self.adb(), "-s", serial, "uninstall", n], capture_output=True, text=True,
-                                       timeout=60, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
-                    (done if "Success" in r.stdout else bad).append(n)
-                return done, bad
+            info.configure(text=verb + "…", fg=MUTED)
 
             def fin(res, err):
                 busy(False)
                 if err:
                     info.configure(text=f"Failed: {err}", fg=BAD)
                     return
-                done, bad = res
-                pk["all"] = [p for p in pk["all"] if p not in done]
+                done, bad, extra = res
+                if remove_from_list:
+                    pk["all"] = [p for p in pk["all"] if p not in done]
                 refill()
-                msg_ = f"Uninstalled {len(done)}" + (f", {len(bad)} could not be removed" if bad else "")
-                info.configure(text=msg_, fg=BAD if bad else OK)
-                self.log_write(msg_ + " (apps)")
+                text = f"{len(done)} done" + (f", {len(bad)} failed" if bad else "")
+                if extra:
+                    text += ". " + extra
+                info.configure(text=text, fg=BAD if bad else OK)
+                self.log_write(f"Apps ({verb.lower()}): " + text)
 
             self._bg(work, fin)
+
+        def uninstall():
+            names = picked()
+            if not names:
+                info.configure(text="Select one or more apps first.", fg=BAD)
+                return
+            kind = mode["v"]
+            what = names[0] if len(names) == 1 else f"{len(names)} apps"
+            if kind == "removed":
+                def restore():
+                    done, bad = [], []
+                    for n in names:
+                        out = self._adb_run(serial, "cmd package install-existing --user 0 " + shlex.quote(n))[1]
+                        if "installed for user" not in out and root["ok"]:
+                            out = self._su(serial, "cmd package install-existing --user 0 " + shlex.quote(n))[1]
+                        (done if "installed for user" in out else bad).append(n)
+                    return done, bad, ""
+                run_batch(names, restore, "Restoring", True)
+                return
+            if kind == "user":
+                if not self.confirm("Uninstall?", f"Remove {what} from the phone? Their data is deleted too.",
+                                    "Uninstall"):
+                    return
+
+                def work():
+                    done, bad = [], []
+                    for n in names:
+                        r = subprocess.run([self.adb(), "-s", serial, "uninstall", n], capture_output=True,
+                                           text=True, timeout=60, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+                        (done if "Success" in r.stdout else bad).append(n)
+                    return done, bad, ""
+                run_batch(names, work, "Uninstalling", True)
+                return
+            # system apps
+            blocked = [n for n in names if n in self.SYSTEM_BLOCKED]
+            if blocked:
+                info.configure(text=f"{blocked[0]} is needed to run the phone and will not be removed. "
+                                    "Deselect it and try again.", fg=BAD)
+                return
+            risky = [n for n in names if n.startswith(self.SYSTEM_RISKY)]
+            rooted = use_root.get() and root["ok"]
+            wipe = del_files.get() and rooted
+            body = f"Remove {what} for this user? You can bring it back from the Removed tab."
+            if wipe:
+                body += " Its files are also erased from the system, which cannot be undone here."
+            if risky:
+                body += (f"\\n\\n{risky[0]} is a core part of Android or Google services. Removing it can "
+                         "break calls, messages, Wi-Fi or the Play Store, or stop the phone starting.")
+            if del_files.get() and not rooted:
+                body += "\\n\\nRoot was not found, so the files will not be deleted."
+            if not self.confirm("Remove system apps?", body, "Remove"):
+                return
+
+            def work():
+                done, bad, wiped, notes = [], [], 0, []
+                for n in names:
+                    folder = ""
+                    if wipe:
+                        out = self._adb_shell(serial, f"pm path {shlex.quote(n)}")
+                        paths = [l.split(":", 1)[1].strip() for l in out.splitlines() if l.startswith("package:")]
+                        folder = posixpath.dirname(paths[0]) if paths else ""
+                        if folder.rstrip("/") in ("/system/app", "/system/priv-app", "/product/app",
+                                                  "/product/priv-app", "/system_ext/app", "/vendor/app"):
+                            folder = ""  # the app sits loose in a shared folder: never delete that
+                    cmd = "pm uninstall -k --user 0 " + shlex.quote(n)
+                    out = self._adb_run(serial, cmd)[1]
+                    ok = "Success" in out
+                    if not ok and rooted:
+                        ok = "Success" in self._su(serial, cmd)[1]
+                    if ok:
+                        done.append(n)
+                        if folder:
+                            fok, msg_ = self._delete_system_files(serial, folder)
+                            wiped += 1 if fok else 0
+                            if not fok:
+                                notes.append(msg_)
+                    else:
+                        bad.append(n)
+                        notes.append(out.splitlines()[-1][:80] if out else "refused")
+                extra = ""
+                if wipe:
+                    extra = f"Files deleted for {wiped}."
+                    if notes:
+                        extra += " " + notes[0].capitalize() + "."
+                    if wiped:
+                        extra += " Restart the phone to finish."
+                elif notes:
+                    extra = notes[0]
+                return done, bad, extra
+            run_batch(names, work, "Removing", True)
 
         def save_apk():
             names = picked()
@@ -2875,7 +3037,9 @@ class App(tk.Tk):
 
         un_btn.command = uninstall
         apk_btn.command = save_apk
+        set_mode("user")
         m.present()
+        m.fit_loop()
 
     # ---- mirror
     MIRROR_QUALITY = {
