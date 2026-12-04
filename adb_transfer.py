@@ -2761,8 +2761,30 @@ class App(tk.Tk):
                     "com.android.wifi", "com.android.networkstack", "com.android.location", "com.google.android.gsf",
                     "com.android.dialer", "com.google.android.dialer", "com.android.mms", "com.android.contacts")
 
+    SU_CANDIDATES = ("su -c", "/data/adb/ksu/bin/su -c", "/data/adb/ap/bin/su -c", "/system/xbin/su -c",
+                     "/system/bin/su -c")
+
     def _su(self, serial, cmd, timeout=30):
-        return self._adb_run(serial, "su -c " + shlex.quote(cmd), timeout)
+        return self._adb_run(serial, f"{getattr(self, '_su_prefix', None) or 'su -c'} " + shlex.quote(cmd), timeout)
+
+    def find_su(self, serial):
+        """(prefix or None, reason). Works with Magisk, KernelSU / KernelSU Next and APatch."""
+        why = "su was not found on the phone"
+        for prefix in self.SU_CANDIDATES:
+            try:
+                rc, out = self._adb_run(serial, f"{prefix} id", 12)
+            except subprocess.TimeoutExpired:
+                why = "root did not answer in time. Approve the request on the phone if one appeared"
+                continue
+            if "uid=0" in out:
+                self._su_prefix = prefix
+                return prefix, "root works"
+            low = out.lower()
+            if "denied" in low or "not allowed" in low or "permission" in low or "granted" in low:
+                why = ("root is installed but not allowed for adb. In KernelSU Next open Superuser and switch on "
+                       "Shell (com.android.shell). In Magisk, allow Shell in Superuser")
+        self._su_prefix = None
+        return None, why
 
     def _delete_system_files(self, serial, folder):
         """Root only: erase an app's folder from a system partition. (ok, message)"""
@@ -2807,6 +2829,13 @@ class App(tk.Tk):
         CheckRow(rootbox, "Use root when needed", "Tries su if the normal removal is refused", use_root).pack(fill="x")
         CheckRow(rootbox, "Also delete the app's files (root, riskier)",
                  "Frees space. Needs a restart and cannot be undone here", del_files).pack(fill="x")
+        rootrow = tk.Frame(rootbox, bg=BG)
+        rootrow.pack(fill="x", pady=(px(4), 0))
+        root_btn = RButton(rootrow, "Check root", None, "quiet", height=32, pad=14, size=9)
+        root_btn.pack(side="left")
+        root_lbl = tk.Label(rootrow, text="", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
+                            wraplength=px(340))
+        root_lbl.pack(side="left", padx=(px(10), 0), fill="x", expand=True)
         info = tk.Label(m.body, text="Loading…", font=font(9), bg=BG, fg=MUTED, anchor="w", justify="left",
                         wraplength=px(480))
         info.pack(fill="x", pady=(px(8), px(14)))
@@ -2857,19 +2886,27 @@ class App(tk.Tk):
 
             self._bg(lambda: load_list(kind), done)
 
-        def check_root():
-            if root["checked"]:
+        def check_root(force=False):
+            if root["checked"] and not force:
                 return
             root["checked"] = True
+            root_lbl.configure(text="Checking root…", fg=MUTED)
+            root_btn.set_enabled(False)
 
             def done(res, err):
-                root["ok"] = bool(res and "uid=0" in res)
-                if mode["v"] == "system":
-                    note = ("Root found. Removal can go further." if root["ok"] else
-                            "No root found, so apps are removed for your user only. That works on most phones.")
-                    info.configure(text=note, fg=OK if root["ok"] else MUTED)
+                root_btn.set_enabled(True)
+                ok = bool(res and res[0])
+                root["ok"] = ok
+                if err:
+                    root_lbl.configure(text=f"Could not check root: {err}", fg=BAD)
+                elif ok:
+                    root_lbl.configure(text="Root works. Removal can go further.", fg=OK)
+                else:
+                    root_lbl.configure(text="No root access: " + res[1] + ".", fg=BAD)
 
-            self._bg(lambda: self._su(serial, "id", 10)[1], done)
+            self._bg(lambda: self.find_su(serial), done)
+
+        root_btn.command = lambda: check_root(True)
 
         def set_mode(k):
             mode["v"] = k
@@ -2989,7 +3026,12 @@ class App(tk.Tk):
                                 notes.append(msg_)
                     else:
                         bad.append(n)
-                        notes.append(out.splitlines()[-1][:80] if out else "refused")
+                        low = out.lower()
+                        if "only root can delete" in low or "delete_failed_internal_error" in low:
+                            notes.append("this phone needs root for that app. Allow Shell in your root manager "
+                                         "(KernelSU Next: Superuser, Shell), then press Check root and try again")
+                        else:
+                            notes.append(out.splitlines()[-1][:80] if out else "refused")
                 extra = ""
                 if wipe:
                     extra = f"Files deleted for {wiped}."
