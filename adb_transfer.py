@@ -1635,7 +1635,7 @@ class App(tk.Tk):
         return subprocess.run(
             [self.adb()] + args,
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=timeout,
             env=ADB_ENV,
             creationflags=CREATE_NO_WINDOW,
@@ -1816,7 +1816,7 @@ class App(tk.Tk):
         auto = self._prefs.get("auto_wifi", True) and time.time() - self._last_auto > 20
 
         def listing():
-            r = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=15, env=ADB_ENV,
+            r = subprocess.run([adb, "devices"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, env=ADB_ENV,
                                creationflags=CREATE_NO_WINDOW)
             return [ln.split()[0] for ln in r.stdout.splitlines()[1:] if ln.split()[1:2] == ["device"]]
 
@@ -1825,10 +1825,10 @@ class App(tk.Tk):
             if not now and auto:
                 self._last_auto = time.time()
                 try:
-                    out = subprocess.run([adb, "mdns", "services"], capture_output=True, text=True, timeout=8,
+                    out = subprocess.run([adb, "mdns", "services"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8,
                                          env=ADB_ENV, creationflags=CREATE_NO_WINDOW).stdout
                     for host in re.findall(r"_adb-tls-connect\._tcp\.?\s+(\d+\.\d+\.\d+\.\d+:\d+)", out):
-                        subprocess.run([adb, "connect", host], capture_output=True, text=True, timeout=8,
+                        subprocess.run([adb, "connect", host], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8,
                                        env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
                     now = listing()
                 except Exception:  # noqa: BLE001
@@ -2461,12 +2461,12 @@ class App(tk.Tk):
 
     def _adb_run(self, serial, cmd, timeout=20):
         """(return code, stdout + stderr) of one command on the phone."""
-        r = subprocess.run([self.adb(), "-s", serial, "shell", cmd], capture_output=True, text=True,
+        r = subprocess.run([self.adb(), "-s", serial, "shell", cmd], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=timeout, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
         return r.returncode, (r.stdout + r.stderr).strip()
 
     def _adb_shell(self, serial, cmd, timeout=30):
-        r = subprocess.run([self.adb(), "-s", serial, "shell", cmd], capture_output=True, text=True,
+        r = subprocess.run([self.adb(), "-s", serial, "shell", cmd], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=timeout, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
         return r.stdout.strip()
 
@@ -2976,7 +2976,7 @@ class App(tk.Tk):
                     done, bad = [], []
                     for n in names:
                         r = subprocess.run([self.adb(), "-s", serial, "uninstall", n], capture_output=True,
-                                           text=True, timeout=60, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+                                           text=True, encoding="utf-8", errors="replace", timeout=60, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
                         (done if "Success" in r.stdout else bad).append(n)
                     return done, bad, ""
                 run_batch(names, work, "Uninstalling", True)
@@ -3182,7 +3182,7 @@ class App(tk.Tk):
             try:
                 env["ADB"] = self.adb()
                 pr = subprocess.Popen(args, env=env, cwd=os.path.dirname(exe), stdout=subprocess.PIPE,
-                                      stderr=subprocess.STDOUT, text=True, errors="replace",
+                                      stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                                       creationflags=CREATE_NO_WINDOW)
             except (OSError, FileNotFoundError) as e:
                 info.configure(text=f"Could not start scrcpy: {e}", fg=BAD)
@@ -3580,7 +3580,7 @@ class App(tk.Tk):
 
     def phone_info(self, serial):
         def sh(cmd):
-            r = subprocess.run([self.adb(), "-s", serial, "shell", cmd], capture_output=True, text=True,
+            r = subprocess.run([self.adb(), "-s", serial, "shell", cmd], capture_output=True, text=True, encoding="utf-8", errors="replace",
                                timeout=20, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
             return r.stdout.strip()
 
@@ -3932,7 +3932,7 @@ class App(tk.Tk):
             return subprocess.run(
                 [adb] + args,
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
                 timeout=timeout,
                 env=ADB_ENV,
                 creationflags=CREATE_NO_WINDOW,
@@ -4302,7 +4302,7 @@ class App(tk.Tk):
         cmd = ["shell", "du", "-sk", quoted] if is_dir else ["shell", "stat", "-c", "%s", quoted]
         while not stop.wait(0.7):
             try:
-                r = subprocess.run([adb, "-s", serial] + cmd, capture_output=True, text=True,
+                r = subprocess.run([adb, "-s", serial] + cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                    timeout=6, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
                 n = int(r.stdout.split()[0]) * (1024 if is_dir else 1)
             except Exception:
@@ -4319,7 +4319,7 @@ class App(tk.Tk):
             r = subprocess.run(
                 [adb, "-s", serial, "shell", "mkdir", "-p", shlex.quote(dest)],
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
                 env=ADB_ENV,
                 creationflags=CREATE_NO_WINDOW,
             )
@@ -4351,7 +4351,7 @@ class App(tk.Tk):
                     [adb, "-s", serial, "push", path, dest],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
-                    text=True,
+                    text=True, encoding="utf-8", errors="replace",
                     env=ADB_ENV,
                     creationflags=CREATE_NO_WINDOW,
                 )
@@ -4399,7 +4399,7 @@ class App(tk.Tk):
     def _same_on_phone(self, adb, serial, remote, local, size):
         """True when the phone already has this file with the same size and modified time."""
         try:
-            r = subprocess.run(self._same_on_phone_cmd(adb, serial, remote), capture_output=True, text=True,
+            r = subprocess.run(self._same_on_phone_cmd(adb, serial, remote), capture_output=True, text=True, encoding="utf-8", errors="replace",
                                timeout=10, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
             a, b = r.stdout.split()[:2]
             return int(a) == size and abs(int(b) - int(os.path.getmtime(local))) <= 2
@@ -4645,7 +4645,7 @@ class App(tk.Tk):
                             raise RuntimeError("No APK files found inside this bundle")
                         cmd = [adb, "-s", serial, "install-multiple"] + flags + apks
                     self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                                 text=True, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+                                                 text=True, encoding="utf-8", errors="replace", env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
                     lines = [ln.strip() for ln in self.proc.stdout if ln.strip()]
                     self.proc.wait()
                     out = "\n".join(lines)
@@ -4659,7 +4659,7 @@ class App(tk.Tk):
                                             shlex.quote(posixpath.dirname(remote))],
                                            capture_output=True, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
                             r = subprocess.run([adb, "-s", serial, "push", local, remote], capture_output=True,
-                                               text=True, env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
+                                               text=True, encoding="utf-8", errors="replace", env=ADB_ENV, creationflags=CREATE_NO_WINDOW)
                             q.put(("log", (r.stdout + r.stderr).strip().splitlines()[-1] if (r.stdout + r.stderr).strip() else ""))
                             if r.returncode != 0:
                                 q.put(("log", f"[warn] could not copy {os.path.basename(local)}"))
@@ -4780,9 +4780,9 @@ class App(tk.Tk):
     def _ls_worker(self, serial, path, gen):
         try:
             r = subprocess.run([self.adb(), "-s", serial, "shell", "ls", "-lA", shlex.quote(path)],
-                               capture_output=True, text=True, timeout=25, env=ADB_ENV,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25, env=ADB_ENV,
                                creationflags=CREATE_NO_WINDOW)
-            entries, errors = parse_ls(r.stdout + "\n" + (r.stderr or ""))
+            entries, errors = parse_ls((r.stdout or "") + "\n" + (r.stderr or ""))
             self.q.put(("ls", gen, path, entries, " ".join(errors[:2])))
         except Exception as e:  # noqa: BLE001
             self.q.put(("ls", gen, path, [], str(e)))
@@ -4808,7 +4808,7 @@ class App(tk.Tk):
     def _remote_du(self, adb, serial, path):
         try:
             r = subprocess.run([adb, "-s", serial, "shell", "du", "-sk", shlex.quote(path)],
-                               capture_output=True, text=True, timeout=120, env=ADB_ENV,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env=ADB_ENV,
                                creationflags=CREATE_NO_WINDOW)
             return int(r.stdout.split()[0]) * 1024
         except Exception:
@@ -4899,7 +4899,7 @@ class App(tk.Tk):
                 q.put(("log", f"> {path}  ->  {dest}"))
                 self.proc = subprocess.Popen(
                     [adb, "-s", serial, "pull", path, dest],
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ADB_ENV,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=ADB_ENV,
                     creationflags=CREATE_NO_WINDOW)
                 stop = threading.Event()
                 threading.Thread(target=self._poll_local,
